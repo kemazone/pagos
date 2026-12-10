@@ -31,7 +31,7 @@ const pago = (o = {}) => ({ id: 900, status: 'approved', status_detail: 'accredi
   console.log('Contrato');
   registro.limpiar(); registro.registrar(MP);
   ok(registro.obtener('mercadopago') === MP, 'cumple el contrato y se registra');
-  ok(registro.listar()[0].capacidades.modos.join() === 'checkout,token', 'publica sus capacidades');
+  ok(registro.listar()[0].capacidades.modos.join() === 'checkout,token,qr,point' && registro.listar()[0].capacidades.dispositivos.gestion, 'publica sus capacidades');
   assert.throws(() => registro.registrar(MP), /ya está registrada/); ok(true, 'no admite dos veces el mismo id');
   assert.throws(() => registro.registrar({ id: 'x', capacidades() {} }), /no cumple el contrato/); ok(true, 'rechaza un adaptador incompleto');
   try { registro.obtener('pagofacil'); } catch (e) { ok(e.codigo === 'pasarela_desconocida' && e.status === 400, 'pasarela desconocida: 400'); }
@@ -80,9 +80,65 @@ const pago = (o = {}) => ({ id: 900, status: 'approved', status_detail: 'accredi
   const intentos = await MP.buscarPorReferencia(cred, 'cob_1');
   ok(intentos.length === 2 && MP.mejorIntento(intentos).idExterno === '900', 'varios intentos: el mejor es el aprobado');
   ok(pedidos[0].url.includes('external_reference=cob_1'), 'busca por external_reference');
-  await espera(() => MP.consultarCobro(cred, 'abc'), 'dato_invalido', 'id no numérico');
+  await espera(() => MP.consultarCobro(cred, 'abc'), 'dato_invalido', 'id que no es ni pago ni orden');
   reset({ 'GET /v1/payments/5': () => responder(404, { message: 'Payment not found' }) });
   await espera(() => MP.consultarCobro(cred, '5'), 'cobro_no_encontrado', 'pago inexistente');
+
+  console.log('QR y Point (Orders API)');
+  const orden = (o = {}) => ({ id: 'ORD01JQ4S4KY8HWQ6NA5PXB65B3D3', type: 'qr', status: 'created', external_reference: 'cob_2', total_amount: '200.00', currency: 'ARS', created_date: '2026-12-10T14:59:00Z', last_updated_date: '2026-12-10T15:01:00Z',
+    transactions: { payments: [{ id: 'PAY01JQ4S4KY8', amount: '200.00', status: 'created' }] }, ...o });
+  reset({ 'POST /v1/orders': orden({ type_response: { qr_data: '00020101021243650016COM.MERCADOLIBRE' } }) });
+  const qbase = { ...base, idCobro: 'cob_2', importe: 200, modo: 'qr', qr: { caja: 'CAJA1' } };
+  c = await MP.crearCobro(cred, qbase);
+  ok(c.idExterno === 'ORD01JQ4S4KY8HWQ6NA5PXB65B3D3' && c.qr.startsWith('0002') && c.cobro.estado === 'pendiente' && c.venceEn === '2026-12-10T15:15:00.000Z', 'QR dinámico: devuelve la orden, el QR para mostrar y el vencimiento');
+  const bq = pedidos[0].body;
+  ok(bq.type === 'qr' && bq.config.qr.external_pos_id === 'CAJA1' && bq.config.qr.mode === 'dynamic' && bq.total_amount === '200.00' && bq.external_reference === 'cob_2' && bq.expiration_time === 'PT15M' && pedidos[0].headers['X-Idempotency-Key'] === 'k-1', 'orden en la caja indicada, con referencia, vigencia y clave');
+  await MP.crearCobro(cred, { ...qbase, qr: { caja: 'CAJA1', tipo: 'estatico' }, venceEn: '2026-12-10T15:05:00Z' });
+  ok(pedidos[1].body.config.qr.mode === 'static' && pedidos[1].body.expiration_time === 'PT5M', 'QR estático (monto empujado al QR fijo de la caja)');
+  await MP.crearCobro(cred, { ...qbase, qr: { caja: 'CAJA1', tipo: 'hibrido' } }); ok(pedidos[2].body.config.qr.mode === 'hybrid', 'QR híbrido');
+  await espera(() => MP.crearCobro(cred, { ...qbase, qr: {} }), 'dato_invalido', 'QR sin caja');
+  await espera(() => MP.crearCobro(cred, { ...qbase, qr: { caja: 'C', tipo: 'raro' } }), 'dato_invalido', 'tipo de QR inválido');
+  await espera(() => MP.crearCobro(cred, { ...qbase, venceEn: '2026-12-11T15:00:00Z' }), 'dato_invalido', 'vencimiento de más de 120 minutos');
+  reset({ 'POST /v1/orders': orden({ type: 'point', status: 'at_terminal' }) });
+  c = await MP.crearCobro(cred, { ...qbase, modo: 'point', qr: undefined, point: { terminal: 'PAX_A910__SMARTPOS1234', imprimirTicket: true } });
+  ok(c.cobro.estado === 'pendiente' && pedidos[0].body.config.point.terminal_id === 'PAX_A910__SMARTPOS1234' && pedidos[0].body.config.point.print_on_terminal === 'seller_ticket' && !pedidos[0].body.total_amount, 'Point: orden a la terminal');
+  await espera(() => MP.crearCobro(cred, { ...qbase, modo: 'point', point: {} }), 'dato_invalido', 'Point sin terminal');
+  await espera(() => MP.crearCobro(cred, { ...qbase, captura: 'diferida' }), 'operacion_no_soportada', 'QR no admite captura diferida');
+  const tablaO = [['created', null, 'pendiente'], ['at_terminal', null, 'pendiente'], ['processing', null, 'pendiente'], ['action_required', 'waiting_capture', 'autorizado'], ['processed', 'accredited', 'aprobado'], ['processed', 'partially_refunded', 'reintegro_parcial'], ['failed', null, 'rechazado'], ['canceled', null, 'cancelado'], ['expired', null, 'cancelado'], ['refunded', null, 'reintegrado']];
+  for (const [st, det, u] of tablaO) { reset({ ['GET /v1/orders/ORD01JQ4S4KY8HWQ6NA5PXB65B3D3']: orden({ status: st, status_detail: det }) }); assert.strictEqual((await MP.consultarCobro(cred, 'ORD01JQ4S4KY8HWQ6NA5PXB65B3D3')).estado, u, `${st}/${det}`); }
+  ok(true, 'traduce los estados de las órdenes (§4.2)');
+  reset({ 'GET /v1/orders/ORD01JQ4S4KY8HWQ6NA5PXB65B3D3': orden({ status: 'processed', status_detail: 'accredited', total_paid_amount: '200.00', transactions: { payments: [{ id: 'PAY01JQ4S4KY8', amount: '200.00', status: 'processed', payment_method: { id: 'debvisa', type: 'debit_card', installments: 1 } }] } }) });
+  c = await MP.consultarCobro(cred, 'ORD01JQ4S4KY8HWQ6NA5PXB65B3D3');
+  ok(c.estado === 'aprobado' && c.importeCapturado === 200 && c.medioPago.tipo === 'debito' && c.idPagoPasarela === 'PAY01JQ4S4KY8' && c.crudo.transactions.payments[0].id === 'PAY01JQ4S4KY8', 'orden pagada: medio de pago y el id del pago dentro de la orden');
+  reset({ 'GET /v1/orders/ORD01JQ4S4KY8HWQ6NA5PXB65B3D3': orden({ status: 'processed', transactions: { payments: [{ id: 'PAY01JQ4S4KY8' }] } }), 'POST /v1/orders/ORD01JQ4S4KY8HWQ6NA5PXB65B3D3/refund': orden({ status: 'processed', status_detail: 'partially_refunded', transactions: { payments: [{ id: 'PAY01JQ4S4KY8' }], refunds: [{ id: 'REF1', amount: '50.00', status: 'processed' }] } }) });
+  rutas['GET /v1/orders/ORD01JQ4S4KY8HWQ6NA5PXB65B3D3'] = (() => { let i = 0; return () => responder(200, i++ ? orden({ status: 'processed', status_detail: 'partially_refunded', transactions: { payments: [{ id: 'PAY01JQ4S4KY8' }], refunds: [{ id: 'REF1', amount: '50.00', status: 'processed' }] } }) : orden({ status: 'processed', transactions: { payments: [{ id: 'PAY01JQ4S4KY8' }] } })); })();
+  const ro = await MP.reintegrar(cred, 'ORD01JQ4S4KY8HWQ6NA5PXB65B3D3', { importe: 50, claveIdempotencia: 'ro-1' });
+  const pref = pedidos.find((x) => x.clave.endsWith('/refund'));
+  ok(pref.body.transactions[0].id === 'PAY01JQ4S4KY8' && pref.body.transactions[0].amount === '50.00' && ro.idReintegro === 'REF1' && ro.cobro.estado === 'reintegro_parcial' && ro.cobro.importeReintegrado === 50, 'reintegro parcial de una orden, indicando su pago');
+  await espera(() => MP.capturar(cred, 'ORD01JQ4S4KY8HWQ6NA5PXB65B3D3', { claveIdempotencia: 'x' }), 'operacion_no_soportada', 'una orden no se captura');
+  reset({ 'GET /v1/orders/ORD01JQ4S4KY8HWQ6NA5PXB65B3D3': orden({ type: 'point', status: 'at_terminal' }), 'POST /v1/orders/ORD01JQ4S4KY8HWQ6NA5PXB65B3D3/cancel': () => responder(202, {}) });
+  c = await MP.cancelar(cred, 'ORD01JQ4S4KY8HWQ6NA5PXB65B3D3', { claveIdempotencia: 'c-1' });
+  ok(pedidos[1].headers['x-allow-cancelable-status'] === 'at_terminal' && c.estado === 'pendiente' && c.detalleOriginal === 'cancellation_requested', 'en la terminal: cancelación pedida, sigue pendiente hasta que se confirme');
+  reset({ 'GET /v1/orders/ORD01JQ4S4KY8HWQ6NA5PXB65B3D3': orden(), 'POST /v1/orders/ORD01JQ4S4KY8HWQ6NA5PXB65B3D3/cancel': orden({ status: 'canceled' }) });
+  c = await MP.cancelar(cred, 'ORD01JQ4S4KY8HWQ6NA5PXB65B3D3', { claveIdempotencia: 'c-2' });
+  ok(c.estado === 'cancelado' && !pedidos[1].headers['x-allow-cancelable-status'], 'QR sin pagar: cancelada');
+  ok(MP.normalizarWebhook({ body: { type: 'order', action: 'order.processed', id: 9, data: { id: 'ORD01JQ4S4KY8HWQ6NA5PXB65B3D3' } } }).idExterno === 'ORD01JQ4S4KY8HWQ6NA5PXB65B3D3', 'aviso de orden → referencia a la orden');
+
+  console.log('Sucursales, cajas y terminales');
+  reset({ 'GET /users/me': { id: 77 }, 'GET /users/77/stores/search': { results: [{ id: 5, name: 'Centro', external_id: 'SUC1', location: { address_line: 'Mitre 100' } }], paging: { total: 1 } } });
+  const sucs = await MP.listarSucursales(cred); ok(sucs[0].id === '5' && sucs[0].sucursal === 'SUC1' && sucs[0].direccion === 'Mitre 100', 'lista sucursales');
+  reset({ 'POST /users/77/stores': { id: 6, name: 'Norte', external_id: 'SUC2' } });
+  await espera(() => MP.crearSucursal({ ...cred, idCuenta: '77' }, { nombre: 'Norte', sucursal: 'SUC2' }), 'dato_invalido', 'crear sucursal sin dirección');
+  const ns = await MP.crearSucursal({ ...cred, idCuenta: '77' }, { nombre: 'Norte', sucursal: 'SUC2', calle: 'Belgrano', numero: 200, ciudad: 'Salta', provincia: 'Salta', latitud: -24.78, longitud: -65.41 });
+  ok(ns.id === '6' && pedidos[0].body.location.street_number === '200' && pedidos[0].body.location.latitude === -24.78, 'crea una sucursal con su dirección');
+  reset({ 'GET /pos': { results: [{ id: 10, name: 'Caja 1', external_id: 'CAJA1', store_id: 5, qr: { image: 'https://qr/1.png' } }], paging: { total: 1 } }, 'POST /pos': { id: 11, name: 'Caja 2', external_id: 'CAJA2', store_id: 5 } });
+  const cajas = await MP.listarCajas(cred); ok(cajas[0].caja === 'CAJA1' && cajas[0].qrImagen === 'https://qr/1.png', 'lista cajas con la imagen del QR fijo');
+  await espera(() => MP.crearCaja(cred, { nombre: 'Caja 2', caja: 'caja 2!', sucursalId: '5' }), 'dato_invalido', 'external_id de caja inválido');
+  ok((await MP.crearCaja(cred, { nombre: 'Caja 2', caja: 'CAJA2', sucursalId: '5' })).caja === 'CAJA2' && pedidos[1].body.store_id === 5, 'crea una caja');
+  reset({ 'GET /terminals/v1/list': { data: { terminals: [{ id: 'PAX_A910__SMARTPOS1234', pos_id: 10, store_id: 5, external_pos_id: 'CAJA1', operating_mode: 'STANDALONE' }] }, paging: { total: 1 } }, 'PATCH /terminals/v1/setup': {} });
+  const ts0 = await MP.listarTerminales(cred); ok(ts0[0].id === 'PAX_A910__SMARTPOS1234' && ts0[0].modo === 'autonomo' && ts0[0].caja === 'CAJA1', 'lista terminales');
+  await MP.configurarTerminal(cred, 'PAX_A910__SMARTPOS1234', { modo: 'pdv' }); ok(pedidos[1].body.terminals[0].operating_mode === 'PDV', 'pasa la terminal a modo PDV');
+  await espera(() => MP.configurarTerminal(cred, 'X', { modo: 'otro' }), 'dato_invalido', 'modo de terminal inválido');
 
   console.log('Tarjeta con token y captura en dos pasos');
   reset({ 'POST /v1/payments': pago({ id: 950, status: 'authorized', captured: false }) });

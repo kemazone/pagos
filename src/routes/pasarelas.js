@@ -31,6 +31,24 @@ r.delete('/:pasarela/credenciales', soloAdmin, h(async (req, res) => res.json(aw
 r.post('/:pasarela/prueba', h(async (req, res) => res.json(await C.probar(req.params.pasarela, ambiente(req)))));
 r.post('/:pasarela/oauth', soloAdmin, h(async (req, res) => res.json(C.iniciarOAuth(req.params.pasarela, ambiente(req)))));
 
+// Sucursales, cajas y terminales de la cuenta del suscriptor en la pasarela (QR y Point). Consultar: cualquier credencial; crear o configurar: ADMIN del panel.
+const conDispositivos = (req) => {
+  const a = registro.obtener(req.params.pasarela), d = a.capacidades().dispositivos;
+  if (!d || !d.gestion) throw new ErrorApi(422, 'operacion_no_soportada', `${a.nombre} no permite administrar sucursales, cajas ni terminales desde el orquestador.`, { pasarela: a.id });
+  return a;
+};
+const dispositivo = (metodo, alta = false) => h(async (req, res) => {
+  const a = conDispositivos(req), cred = await C.usar(a.id, ambiente(req));
+  const r = await a[metodo](cred, ...(metodo === 'configurarTerminal' ? [req.params.id, req.body || {}] : alta ? [req.body || {}] : []));
+  res.status(alta ? 201 : 200).json(Array.isArray(r) ? { datos: r } : r);
+});
+r.get('/:pasarela/sucursales', dispositivo('listarSucursales'));
+r.post('/:pasarela/sucursales', soloAdmin, dispositivo('crearSucursal', true));
+r.get('/:pasarela/cajas', dispositivo('listarCajas'));
+r.post('/:pasarela/cajas', soloAdmin, dispositivo('crearCaja', true));
+r.get('/:pasarela/terminales', dispositivo('listarTerminales'));
+r.put('/:pasarela/terminales/:id', soloAdmin, dispositivo('configurarTerminal'));
+
 // Regreso de la autorización (público: lo llama el navegador del suscriptor, que vuelve de la pasarela).
 // Con URL_PANEL vuelve al panel con #oauth=ok|error:<mensaje>; sin panel, muestra una página simple.
 // Si quien llama no es un navegador (no acepta HTML), responde JSON con el formato único.

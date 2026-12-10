@@ -107,6 +107,12 @@ async function marcarError(fila, e) {
   await fila.update({ ...(invalida ? { estado: 'invalida' } : {}), ultimoError: (e && (e.mensaje || e.message)) || 'Error desconocido' });
 }
 
+// Credenciales descifradas del suscriptor actual para una pasarela y ambiente (con el id de la cuenta, si se conoce)
+async function usar(pasarela, ambiente) {
+  const f = await obtenerFila(pasarela, ambiente);
+  try { return { ...(await paraUsar(f)), idCuenta: f.idCuentaPasarela || undefined }; } catch (e) { await marcarError(f, e); throw e; }
+}
+
 // Prueba contra la pasarela: guarda la cuenta, la hora y el resultado
 async function probar(pasarela, ambiente) {
   const f = await obtenerFila(pasarela, ambiente), a = registro.obtener(pasarela);
@@ -163,4 +169,4 @@ async function completarOAuth(pasarela, { code, state, error, error_description:
   });
 }
 
-module.exports = { AMBIENTES, guardar, ver, listar, revocar, probar, paraUsar, porTokenWebhook, iniciarOAuth, completarOAuth, publico, urlWebhook, _state: { firmarState, leerState } };
+module.exports = { AMBIENTES, guardar, ver, listar, revocar, probar, paraUsar, usar, porTokenWebhook, iniciarOAuth, completarOAuth, publico, urlWebhook, _state: { firmarState, leerState } };

@@ -174,7 +174,7 @@ paths:
           description: Pasarelas habilitadas en esta instalación
           content:
             application/json:
-              example: { datos: [{ id: mercadopago, nombre: Mercado Pago, capacidades: { modos: [checkout, token], captura: { diferida: true, parcial: true, venceEnDias: 7 }, reintegro: { total: true, parcial: true, multiplesParciales: true, mismoDiaParcial: true }, cancelacion: true, monedas: [ARS], requierePagador: [], webhookFirmado: true, conexionConUnClic: true }, credenciales: [] }] }
+              example: { datos: [{ id: mercadopago, nombre: Mercado Pago, capacidades: { modos: [checkout, token, qr, point], dispositivos: { qr: true, point: true, gestion: true }, captura: { diferida: true, parcial: true, venceEnDias: 7 }, reintegro: { total: true, parcial: true, multiplesParciales: true, mismoDiaParcial: true }, cancelacion: true, monedas: [ARS], requierePagador: [], webhookFirmado: true, conexionConUnClic: true }, credenciales: [] }] }
         '401': { $ref: '#/components/responses/SinCredencial' }
   /pasarelas/{pasarela}/credenciales:
     get:
@@ -266,6 +266,137 @@ paths:
               schema: { $ref: '#/components/schemas/Error' }
               example: { error: { codigo: credenciales_invalidas, mensaje: Mercado Pago rechazó el Access Token. Volvé a cargarlo o reconectá la cuenta en Pasarelas > Mercado Pago., campo: accessToken, pasarela: mercadopago, detallePasarela: { http: 401, message: invalid access token } } }
         '502': { $ref: '#/components/responses/PasarelaNoDisponible' }
+  /pasarelas/{pasarela}/sucursales:
+    get:
+      tags: [Pasarelas]
+      summary: Sucursales de la cuenta en la pasarela
+      description: Las cajas de QR y las terminales Point pertenecen a una sucursal.
+      parameters:
+        - { $ref: '#/components/parameters/ambiente' }
+        - { $ref: '#/components/parameters/pasarela' }
+      responses:
+        '200':
+          description: Listado
+          content:
+            application/json:
+              example: { datos: [{ id: '5', nombre: Centro, sucursal: SUC1, direccion: Mitre 100, Salta }] }
+        '401': { $ref: '#/components/responses/SinCredencial' }
+        '404': { $ref: '#/components/responses/CredencialesInexistentes' }
+        '422': { $ref: '#/components/responses/SinDispositivos' }
+    post:
+      tags: [Pasarelas]
+      summary: Crear una sucursal en la pasarela
+      description: Solo desde el panel, con rol ADMIN.
+      parameters:
+        - { $ref: '#/components/parameters/ambiente' }
+        - { $ref: '#/components/parameters/pasarela' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            example: { nombre: Centro, sucursal: SUC1, calle: Mitre, numero: 100, ciudad: Salta, provincia: Salta, latitud: -24.78, longitud: -65.41 }
+      responses:
+        '201':
+          description: Creada en la pasarela
+          content:
+            application/json:
+              example: { id: '5', nombre: Centro, sucursal: SUC1 }
+        '400':
+          description: Faltan datos
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { codigo: dato_invalido, mensaje: 'Falta «calle» para crear la sucursal en Mercado Pago (pide la dirección completa con latitud y longitud).', campo: calle, pasarela: mercadopago } }
+        '401': { $ref: '#/components/responses/SinCredencial' }
+        '403': { $ref: '#/components/responses/SoloPanel' }
+  /pasarelas/{pasarela}/cajas:
+    get:
+      tags: [Pasarelas]
+      summary: Cajas de la cuenta (para cobrar con QR)
+      description: `caja` es lo que se indica en `qr.caja` al cobrar con QR; `qrImagen` es el QR fijo de la caja (para QR estático).
+      parameters:
+        - { $ref: '#/components/parameters/ambiente' }
+        - { $ref: '#/components/parameters/pasarela' }
+      responses:
+        '200':
+          description: Listado
+          content:
+            application/json:
+              example: { datos: [{ id: '10', nombre: Caja 1, caja: CAJA1, sucursalId: '5', sucursal: SUC1, qrImagen: 'https://www.mercadopago.com/instore/merchant/qr/10/….png' }] }
+        '401': { $ref: '#/components/responses/SinCredencial' }
+        '404': { $ref: '#/components/responses/CredencialesInexistentes' }
+        '422': { $ref: '#/components/responses/SinDispositivos' }
+    post:
+      tags: [Pasarelas]
+      summary: Crear una caja
+      description: Solo desde el panel, con rol ADMIN.
+      parameters:
+        - { $ref: '#/components/parameters/ambiente' }
+        - { $ref: '#/components/parameters/pasarela' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            example: { nombre: Caja 1, caja: CAJA1, sucursalId: '5' }
+      responses:
+        '201':
+          description: Creada en la pasarela
+          content:
+            application/json:
+              example: { id: '10', nombre: Caja 1, caja: CAJA1, sucursalId: '5', sucursal: null, qrImagen: null }
+        '400':
+          description: Faltan datos
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { codigo: dato_invalido, mensaje: 'La caja (external_id) admite solo letras y números, hasta 40.', campo: caja, pasarela: mercadopago } }
+        '401': { $ref: '#/components/responses/SinCredencial' }
+        '403': { $ref: '#/components/responses/SoloPanel' }
+  /pasarelas/{pasarela}/terminales:
+    get:
+      tags: [Pasarelas]
+      summary: Terminales Point de la cuenta
+      description: `id` es lo que se indica en `point.terminal` al cobrar con Point. Para recibir cobros, la terminal tiene que estar en modo `pdv`.
+      parameters:
+        - { $ref: '#/components/parameters/ambiente' }
+        - { $ref: '#/components/parameters/pasarela' }
+      responses:
+        '200':
+          description: Listado
+          content:
+            application/json:
+              example: { datos: [{ id: PAX_A910__SMARTPOS1234, cajaId: '10', sucursalId: '5', caja: CAJA1, modo: autonomo }] }
+        '401': { $ref: '#/components/responses/SinCredencial' }
+        '404': { $ref: '#/components/responses/CredencialesInexistentes' }
+        '422': { $ref: '#/components/responses/SinDispositivos' }
+  /pasarelas/{pasarela}/terminales/{id}:
+    put:
+      tags: [Pasarelas]
+      summary: Configurar una terminal Point
+      description: Solo desde el panel, con rol ADMIN. `pdv` recibe los cobros del orquestador; `autonomo` cobra sola, sin órdenes.
+      parameters:
+        - { $ref: '#/components/parameters/ambiente' }
+        - { $ref: '#/components/parameters/pasarela' }
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            example: { modo: pdv }
+      responses:
+        '200':
+          description: Terminal configurada
+          content:
+            application/json:
+              example: { id: PAX_A910__SMARTPOS1234, modo: pdv }
+        '400':
+          description: Modo inválido
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { codigo: dato_invalido, mensaje: El modo de la terminal es pdv (recibe cobros del sistema) o autonomo., campo: modo, pasarela: mercadopago } }
+        '401': { $ref: '#/components/responses/SinCredencial' }
+        '403': { $ref: '#/components/responses/SoloPanel' }
   /pasarelas/{pasarela}/oauth:
     post:
       tags: [Pasarelas]
@@ -425,3 +556,9 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
           example: { error: { codigo: pasarela_no_disponible, mensaje: Mercado Pago no está respondiendo bien. Reintentá en unos minutos., pasarela: mercadopago, detallePasarela: { http: 503 } } }
+    SinDispositivos:
+      description: La pasarela no permite administrar sucursales, cajas ni terminales
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { error: { codigo: operacion_no_soportada, mensaje: Getnet no permite administrar sucursales, cajas ni terminales desde el orquestador., pasarela: getnet } }

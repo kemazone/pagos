@@ -80,6 +80,19 @@ correr(async () => {
   await pedir('PUT', RUTA, { token: ana, cuerpo: { accessToken: TOKEN } });
   ok((await pedir('GET', RUTA, { token: ana })).json.estado === 'activa', 'volver a cargar el token la reactiva');
 
+  console.log('Sucursales, cajas y terminales');
+  rutas = { 'GET /users/me': { id: 77 }, 'GET /pos': { results: [{ id: 10, name: 'Caja 1', external_id: 'CAJA1', store_id: 5 }], paging: { total: 1 } }, 'POST /pos': { id: 11, name: 'Caja 2', external_id: 'CAJA2', store_id: 5 },
+    'GET /terminals/v1/list': { data: { terminals: [{ id: 'PAX__1', operating_mode: 'STANDALONE' }] } }, 'PATCH /terminals/v1/setup': {}, 'GET /users/77/stores/search': { results: [] } };
+  const cj = await pedir('GET', '/pasarelas/mercadopago/cajas', { token: key }); ok(cj.status === 200 && cj.json.datos[0].caja === 'CAJA1', 'lista las cajas con la API key');
+  ok((await pedir('GET', '/pasarelas/mercadopago/sucursales', { token: key })).json.datos.length === 0, 'lista sucursales');
+  esError(await pedir('POST', '/pasarelas/mercadopago/cajas?ambiente=prueba', { token: oper, cuerpo: { nombre: 'Caja 2', caja: 'CAJA2', sucursalId: '5' } }), 403, 'sin_permiso', 'un OPERADOR no crea cajas');
+  const nc = await pedir('POST', '/pasarelas/mercadopago/cajas?ambiente=prueba', { token: ana, cuerpo: { nombre: 'Caja 2', caja: 'CAJA2', sucursalId: '5' } }); ok(nc.status === 201 && nc.json.caja === 'CAJA2', 'un ADMIN crea una caja');
+  esError(await pedir('POST', '/pasarelas/mercadopago/cajas?ambiente=prueba', { token: ana, cuerpo: { nombre: 'X' } }), 400, 'dato_invalido', 'caja sin datos: 400 con el campo');
+  ok((await pedir('GET', '/pasarelas/mercadopago/terminales', { token: key })).json.datos[0].modo === 'autonomo', 'lista terminales');
+  const tm = await pedir('PUT', '/pasarelas/mercadopago/terminales/PAX__1?ambiente=prueba', { token: ana, cuerpo: { modo: 'pdv' } }); ok(tm.status === 200 && tm.json.modo === 'pdv', 'pasa una terminal a modo PDV');
+  esError(await pedir('GET', '/pasarelas/mercadopago/cajas', { token: beto, encabezados: {} }), 400, 'ambiente_invalido', 'desde el panel pide el ambiente');
+  esError(await pedir('GET', '/pasarelas/mercadopago/cajas?ambiente=prueba', { token: beto }), 404, 'credenciales_inexistentes', 'otro suscriptor no usa estas credenciales');
+
   console.log('Webhooks entrantes');
   const urlWh = put.json.urlWebhook.replace('https://pagos.test/api/v1', ''), avisos = [];
   const quitar = alRecibir(async (x) => avisos.push({ ...x, suscriptor: tenant.suscriptorActual() }));
