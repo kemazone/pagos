@@ -135,6 +135,15 @@ pedido = {
   crudo }
 ```
 
+**ResultadoReintegro**:
+
+```
+{ idReintegro,           // id del reintegro en la pasarela (o de la operación, si la pasarela no lo separa)
+  importe,               // lo que se devolvió en esta operación
+  cobro: CobroPasarela,  // el cobro después del reintegro
+  crudo }
+```
+
 **AvisoWebhook** (lo único que se extrae del cuerpo del webhook):
 
 ```
@@ -302,7 +311,7 @@ Todas las tablas tienen `suscriptorId` y pasan por `src/tenant.js`. Importes en 
 - `id`, `suscriptorId`, `pasarela`, `ambiente` (`prueba`/`produccion`)
 - `datosCifrados` (AES-256-GCM, `src/seguridad/secretos.js`), `pista` (texto enmascarado para mostrar, p. ej. `APP_USR-…a1b2`)
 - `origen` (`manual`/`oauth`/`dev_connect`), `idCuentaPasarela`, `nombreCuentaPasarela`
-- `tokenWebhook` (aleatorio de 32 bytes, solo su hash en la base, ver sección 10) y `secretoWebhook` cifrado cuando la pasarela firma (Mercado Pago)
+- `tokenWebhook` (aleatorio de 32 bytes): se guarda su hash, para encontrar la credencial cuando llega un aviso, y también cifrado, porque hay que mandarlo en cada pedido (`notification_url` de Mercado Pago, `webhook` de Mobbex). Ver sección 10 y `secretoWebhook` cifrado cuando la pasarela firma (Mercado Pago)
 - `estado` (`activa`/`invalida`/`revocada`), `ultimaPruebaEn`, `ultimoError`
 - Único: (`suscriptorId`, `pasarela`, `ambiente`)
 
