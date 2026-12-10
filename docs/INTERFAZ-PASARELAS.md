@@ -277,7 +277,7 @@ ErrorPasarela { codigo, status, mensaje, reintentable, campo?, pasarela, detalle
 | `pasarela_tiempo_agotado` | 504 | sí | Sin respuesta en el tiempo máximo. **El resultado es incierto** (sección 8.2). |
 | `limite_pasarela` | 429 | sí | La pasarela nos limitó. |
 
-`mensaje` dice qué hacer, en español (GUIA-API §3). `detallePasarela` lleva la respuesta original **saneada** (sin tokens).
+`ErrorPasarela` extiende `ErrorApi` de `src/middleware/errores.js` (esqueleto, PR 5), así el manejador de errores lo responde con el formato único sin traducción extra. `mensaje` dice qué hacer, en español (GUIA-API §3). `detallePasarela` lleva la respuesta original **saneada** (sin tokens).
 
 ---
 
@@ -348,7 +348,7 @@ Contenido de `datosCifrados` por pasarela:
 
 `Idempotency-Key` es obligatoria en `POST /cobros`, `/cobros/{id}/captura`, `/reintegros` y `/cancelacion` (GUIA-API §4).
 
-Tabla `claves_idempotencia`: `suscriptorId`, `clave`, `metodo`, `ruta`, `hashCuerpo` (SHA-256 del JSON normalizado), `estado` (`en_proceso`/`completa`), `codigoHttp`, `respuesta`, `creadaEn`, `venceEn` (24 h). Único: (`suscriptorId`, `clave`).
+Lo aplica el middleware `idempotencia({ obligatoria: true })` del esqueleto (PR 5). Tabla `claves_idempotencia`: `suscriptorId`, `clave`, `metodo`, `ruta`, `hashCuerpo` (SHA-256 del JSON normalizado), `estado` (`en_proceso`/`completa`), `codigoHttp`, `respuesta`, `creadaEn`, `venceEn` (24 h). Único: (`suscriptorId`, `clave`).
 
 1. Se intenta **insertar** la clave en `en_proceso`. La restricción única hace de candado, sin carreras.
 2. Si ya existía: con otro `hashCuerpo` o en otra ruta → 409 `idempotencia_conflicto`. En `en_proceso` → 409 `operacion_en_curso` (con `Retry-After`). En `completa` → se devuelve la respuesta guardada, tal cual, con el encabezado `Idempotent-Replayed: true`.
