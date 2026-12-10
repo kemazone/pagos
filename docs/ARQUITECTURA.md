@@ -66,7 +66,15 @@ Cada pasarela implementa la misma interfaz (`src/pasarelas/interfaz.js`). Lo esp
 
 **Estados unificados del cobro:** `pendiente`, `aprobado`, `rechazado`, `cancelado`, `reintegrado`, `reintegro_parcial`, `en_disputa`. Cada adaptador traduce los estados propios de su pasarela a estos y conserva el original en el evento.
 
-**Primera pasarela:** Mercado Pago, partiendo de lo ya resuelto en gestión de bienes (`src/mercadopago`: cliente, OAuth para conectar la cuenta con un clic, cobros, webhooks con token por empresa y validación de `x-signature`, conciliación).
+**Pasarelas soportadas (decisión del 10/12), en este orden:**
+
+| # | Pasarela | Carpeta | Punto de partida |
+|---|---|---|---|
+| 1 | Mercado Pago | `src/pasarelas/mercadopago/` | Lo ya resuelto en gestión de bienes (`src/mercadopago`: cliente, OAuth para conectar la cuenta con un clic, cobros, webhooks con token por empresa y validación de `x-signature`, conciliación). |
+| 2 | Mobbex | `src/pasarelas/mobbex/` | Integración nueva. Revisar su documentación de checkout, operaciones y webhooks antes de diseñar el adaptador. |
+| 3 | Getnet | `src/pasarelas/getnet/` | Integración nueva. Confirmar cómo se accede a la API de Getnet Argentina (credenciales de comercio, ambiente de pruebas) antes de empezar. |
+
+La interfaz común se diseña con Mercado Pago, pero teniendo a la vista las tres: lo que solo una soporta se declara en `capacidades()`, no se fuerza en la interfaz.
 
 ## 6. Credenciales y secretos
 
@@ -93,10 +101,12 @@ Igual que gestión de bienes: al iniciar se crean las tablas faltantes y se apli
 ## 10. CI/CD (a confirmar)
 
 Se propone el mismo circuito de gestión de bienes (`docs/CI-CD.md` de ese repo): tests en cada push y PR; push a `main` con tests OK → QA y tag de versión; «Deploy a producción» manual por versión con tag, con respaldo de la base antes y vuelta atrás automática si falla.
-**Pendiente:** confirmar si pagos se despliega en el mismo servidor Windows (runner self-hosted, servicio con NSSM, `D:\DEPLOY`) o en otro lugar.
+**Despliegues (decisión del 10/12):** dos instalaciones.
+- **KEMASRV**: el servidor actual de gestión de bienes (Windows, runner self-hosted, servicio con NSSM, `D:\DEPLOY`). Se reutilizan los scripts de despliegue de ese repo.
+- **Servidor nuevo** (en preparación): pendiente confirmar sistema operativo y si tendrá su propio runner. El flujo de «Deploy a producción» elige el destino, igual que hoy elige entre ambientes en gestión de bienes.
+- Cada instalación tiene su propio `.env`, su propia base y su propia `CLAVE_CIFRADO`.
 
 ## 11. Preguntas abiertas
-- ¿Qué pasarelas siguen a Mercado Pago, y en qué orden?
 - ¿El suscriptor necesita panel desde el inicio, o primero solo API?
 - ¿Misma base SQL Server que gestión de bienes, o una propia? (Se recomienda una propia.)
 - ¿Gestión de bienes pasará a cobrar a través de este orquestador?
