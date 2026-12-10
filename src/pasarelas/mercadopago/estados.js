@@ -1,31 +1,22 @@
-// Traducción de los estados de Mercado Pago a los estados unificados del cobro (docs/INTERFAZ-PASARELAS.md).
+// Traducción de los estados de Mercado Pago a los estados unificados (docs/INTERFAZ-PASARELAS.md §4.2).
 // El estado original se conserva siempre en el cobro normalizado (estadoOriginal / detalleOriginal).
 const redondeo = (n) => Math.round(Number(n || 0) * 100) / 100;
 
-// Pagos (/v1/payments): https://www.mercadopago.com.ar/developers/es/reference/payments/_payments_id/get
+// Pagos (/v1/payments)
 const PAGO = {
-  pending: 'pendiente', in_process: 'pendiente', in_mediation: 'en_disputa', authorized: 'autorizado',
-  approved: 'aprobado', rejected: 'rechazado', cancelled: 'cancelado', refunded: 'reintegrado', charged_back: 'contracargo',
+  pending: 'pendiente', in_process: 'pendiente', authorized: 'autorizado', approved: 'aprobado', rejected: 'rechazado',
+  cancelled: 'cancelado', refunded: 'reintegrado', in_mediation: 'en_disputa', charged_back: 'contracargo',
 };
+// Devuelve { estado, desconocido }: un código nuevo no rompe, queda pendiente y marcado para revisar
 function estadoPago(p = {}) {
-  const base = PAGO[p.status] || 'pendiente';
+  const base = PAGO[p.status];
+  if (!base) return { estado: 'pendiente', desconocido: true };
   const reintegrado = redondeo(p.transaction_amount_refunded);
-  // un pago aprobado con parte devuelta es un reintegro parcial
-  if (base === 'aprobado' && reintegrado > 0) return reintegrado + 0.004 >= redondeo(p.transaction_amount) ? 'reintegrado' : 'reintegro_parcial';
-  return base;
+  if (base === 'aprobado' && reintegrado > 0) return { estado: reintegrado + 0.004 >= redondeo(p.transaction_amount) ? 'reintegrado' : 'reintegro_parcial', desconocido: false };
+  return { estado: base, desconocido: false };
 }
+// Mejor intento de varios pagos de un mismo checkout: aprobado > autorizado > pendiente > rechazado (§4.1)
+const PRIORIDAD = { contracargo: 7, en_disputa: 6, reintegrado: 5, reintegro_parcial: 5, aprobado: 5, autorizado: 4, pendiente: 3, rechazado: 2, cancelado: 1 };
+const mejorIntento = (cobros) => cobros.slice().sort((a, b) => (PRIORIDAD[b.estado] || 0) - (PRIORIDAD[a.estado] || 0) || new Date(b.fechaCreacion || 0) - new Date(a.fechaCreacion || 0))[0] || null;
 
-// Órdenes (/v1/orders, QR y Point)
-const ORDEN = {
-  created: 'pendiente', processing: 'pendiente', action_required: 'pendiente', at_terminal: 'pendiente',
-  processed: 'aprobado', canceled: 'cancelado', expired: 'cancelado', failed: 'rechazado', refunded: 'reintegrado',
-};
-function estadoOrden(o = {}) {
-  if (o.status === 'refunded' || o.status === 'processed') {
-    if (o.status_detail === 'partially_refunded') return 'reintegro_parcial';
-    if (o.status_detail === 'in_review' || o.status_detail === 'chargeback') return o.status_detail === 'chargeback' ? 'contracargo' : 'en_disputa';
-  }
-  return ORDEN[o.status] || 'pendiente';
-}
-
-module.exports = { estadoPago, estadoOrden, redondeo, PAGO, ORDEN };
+module.exports = { estadoPago, mejorIntento, redondeo, PAGO };
