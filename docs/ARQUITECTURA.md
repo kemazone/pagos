@@ -1,0 +1,102 @@
+# Arquitectura
+
+Servicio donde cada **suscriptor** carga sus credenciales de una o varias pasarelas de pago y opera con todas a través de una sola API. Se toma como base la arquitectura de gestión de bienes (`kemazone/gestion-app`, rama `feature/produccion`); este documento dice qué se reutiliza tal cual y qué cambia por ser una API de pagos.
+
+## 1. Stack (igual que gestión de bienes)
+
+| Pieza | Elección | Notas |
+|---|---|---|
+| Lenguaje | Node.js 22 (mínimo 18) | Mismo runtime del servidor de gestión de bienes. |
+| HTTP | Express 4 | |
+| Datos | Sequelize 6, SQL Server por defecto | `DB_DIALECT=sqlite\|mysql\|postgres` como alternativa. |
+| Autenticación | JWT (`jsonwebtoken`) + `bcryptjs` | Para el panel. Las integraciones usan API keys (ver 4). |
+| Configuración | `dotenv` + `.env.example` documentado línea por línea | |
+| Frontend del panel | HTML + JS + CSS sin framework (`public/`), PWA | Igual que gestión de bienes; se rige por `docs/GUIA-UI.md`. |
+| Tests | Runner propio (`test/ejecutar.js`), un `*.test.js` por proceso, base simulada en memoria | `npm test`, `npm test -- <nombre>`. |
+| Log | Copia de la consola a `logs/app-AAAA-MM-DD.log` | Mismas variables `LOG_*`. Nunca se registran secretos ni datos personales completos. |
+
+## 2. Estructura de carpetas (propuesta)
+
+```
+src/
+  server.js            arranque: base, migraciones pendientes, rutas
+  config/              db.js, ambiente
+  tenant.js            aislamiento por suscriptor (hooks de Sequelize)
+  seguridad/           secretos.js (AES-256-GCM), apikeys.js
+  middleware/          auth (JWT del panel / API key), permisos, idempotencia
+  entities/ models/    definición de tablas
+  repositories/        acceso a datos genérico
+  routes/              /api/v1/...
+  pasarelas/           un adaptador por pasarela + interfaz común
+    interfaz.js
+    mercadopago/       primero: se toma de gestion-app/src/mercadopago
+  cobros/              servicio de cobros (orquesta adaptadores, estados, eventos)
+  webhooks/            entrada (de las pasarelas) y salida (al suscriptor)
+  migraciones/         NNN_descripcion.js, idempotentes y aditivas
+public/                panel del suscriptor
+test/
+docs/
+```
+
+## 3. Multisuscriptor (de «multiempresa»)
+
+Se reutiliza `src/tenant.js` de gestión de bienes, con **suscriptor** en lugar de empresa:
+- Toda lectura, conteo, modificación o borrado se limita al suscriptor del pedido; toda alta se sella con él; no se puede cambiar el suscriptor de un registro; las claves foráneas apuntan a registros del mismo suscriptor.
+- Sin contexto de suscriptor, la operación **falla** (no devuelve todo). Webhooks entrantes, migraciones y tareas programadas usan `tenant.sistema()` y resuelven el suscriptor explícitamente.
+- Superadministrador de la plataforma: habilita o deshabilita suscriptores, no ve sus datos de negocio.
+
+## 4. Autenticación
+
+| Quién | Cómo |
+|---|---|
+| Personas en el panel | Usuario y clave → JWT con el suscriptor activo (igual que gestión de bienes). Roles y permisos por pantalla y por entidad. |
+| Sistemas del suscriptor (integraciones) | **API key** por suscriptor y ambiente (prueba / producción), en el encabezado `Authorization: Bearer <clave>`. Se guarda solo el hash; se muestra completa una única vez al crearla; se puede revocar y rotar. |
+
+## 5. Pasarelas: un adaptador por pasarela
+
+Cada pasarela implementa la misma interfaz (`src/pasarelas/interfaz.js`). Lo específico de cada una queda dentro de su carpeta:
+
+- `probarCredenciales(credenciales)`
+- `crearCobro(pedido)` → cobro normalizado (incluye link de pago o QR cuando corresponde)
+- `consultarCobro(idExterno)`
+- `reintegrar(idExterno, importe?)` (total o parcial)
+- `cancelar(idExterno)`
+- `validarWebhook(pedidoHttp)` y `normalizarWebhook(cuerpo)` → evento normalizado
+- `capacidades()` → qué soporta (reintegro parcial, QR, Point, suscripciones…), para que la API responda con claridad cuando algo no aplica.
+
+**Estados unificados del cobro:** `pendiente`, `aprobado`, `rechazado`, `cancelado`, `reintegrado`, `reintegro_parcial`, `en_disputa`. Cada adaptador traduce los estados propios de su pasarela a estos y conserva el original en el evento.
+
+**Primera pasarela:** Mercado Pago, partiendo de lo ya resuelto en gestión de bienes (`src/mercadopago`: cliente, OAuth para conectar la cuenta con un clic, cobros, webhooks con token por empresa y validación de `x-signature`, conciliación).
+
+## 6. Credenciales y secretos
+
+- Se reutiliza `src/seguridad/secretos.js` (AES-256-GCM).
+- **Cambio respecto de gestión de bienes:** `CLAVE_CIFRADO` es **obligatoria**; si falta, el servidor no arranca (no se usa `JWT_SECRET` como reemplazo).
+- Las credenciales se guardan por suscriptor, pasarela y ambiente. La API las devuelve enmascaradas (`APP_USR-…a1b2`).
+- **Nunca** se guardan datos de tarjeta: se usan los tokens o checkouts de cada pasarela, para quedar fuera del alcance de PCI DSS en lo posible.
+
+## 7. Cobros, idempotencia y registro de eventos
+
+- Toda operación que crea o cambia un cobro acepta `Idempotency-Key`. La misma clave con el mismo cuerpo devuelve la misma respuesta; con otro cuerpo, error 409.
+- **Registro de eventos** (misma idea que el «libro de movimientos» de producción en gestión de bienes): cada cambio de estado de un cobro es un evento inalterable (origen: API, webhook, conciliación; estado anterior y nuevo; datos crudos de la pasarela). El estado actual se deriva de ahí; no se edita a mano.
+- Conciliación periódica contra cada pasarela para corregir webhooks perdidos (como la conciliación con Mercado Pago de gestión de bienes).
+
+## 8. Webhooks
+
+- **Entrada:** una URL por suscriptor y pasarela con token propio (`/api/v1/webhooks/<pasarela>/<token>`); se valida la firma de la pasarela antes de procesar. Se responde rápido y se procesa sin bloquear.
+- **Salida:** el suscriptor registra su URL; se le envía el evento normalizado, firmado con HMAC (clave propia del suscriptor), con reintentos espaciados y registro de cada intento.
+
+## 9. Migraciones y versiones
+
+Igual que gestión de bienes: al iniciar se crean las tablas faltantes y se aplican las migraciones pendientes (`schema_migraciones`); `npm run migrar -- --estado`; `MIGRAR_AL_INICIAR=0` lo desactiva. Versionado en `package.json`, tag `v<versión>` al pasar por QA.
+
+## 10. CI/CD (a confirmar)
+
+Se propone el mismo circuito de gestión de bienes (`docs/CI-CD.md` de ese repo): tests en cada push y PR; push a `main` con tests OK → QA y tag de versión; «Deploy a producción» manual por versión con tag, con respaldo de la base antes y vuelta atrás automática si falla.
+**Pendiente:** confirmar si pagos se despliega en el mismo servidor Windows (runner self-hosted, servicio con NSSM, `D:\DEPLOY`) o en otro lugar.
+
+## 11. Preguntas abiertas
+- ¿Qué pasarelas siguen a Mercado Pago, y en qué orden?
+- ¿El suscriptor necesita panel desde el inicio, o primero solo API?
+- ¿Misma base SQL Server que gestión de bienes, o una propia? (Se recomienda una propia.)
+- ¿Gestión de bienes pasará a cobrar a través de este orquestador?
