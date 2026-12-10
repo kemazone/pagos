@@ -34,4 +34,14 @@ ApiKey.belongsTo(Usuario, { as: 'creadaPor', foreignKey: 'creadaPorId', ...NA })
 const PedidoIdempotente = tdef('PedidoIdempotente', { clave: str(), ruta: str(), huella: { type: T.STRING(64), allowNull: false },
   estado: { type: T.INTEGER }, respuesta: { type: T.TEXT } }, { indexes: [{ unique: true, fields: [tenant.CAMPO, 'clave'] }] });
 
-module.exports = { sequelize: s, Suscriptor, Usuario, UsuarioSuscriptor, ApiKey, PedidoIdempotente, tdef, PROTEGIDOS };
+// Credenciales de un suscriptor para una pasarela y un ambiente (docs/INTERFAZ-PASARELAS.md §7). Ver src/credenciales.
+// datosCifrados: JSON con los campos de la pasarela, cifrado con AES-256-GCM (src/seguridad/secretos.js). pista: texto enmascarado para mostrar.
+// tokenWebhook: identifica la credencial en la URL de webhooks; se guarda su hash (para buscar) y cifrado (para armar la URL que se envía a la pasarela).
+const CredencialPasarela = tdef('CredencialPasarela', {
+  pasarela: str(), ambiente: str(), datosCifrados: { type: T.TEXT }, pista: { type: T.STRING },
+  origen: { ...str(), defaultValue: 'manual' }, idCuentaPasarela: { type: T.STRING }, nombreCuentaPasarela: { type: T.STRING },
+  tokenWebhookHash: { type: T.STRING(64), allowNull: false, unique: true }, tokenWebhookCifrado: { type: T.TEXT, allowNull: false },
+  estado: { ...str(), defaultValue: 'activa' }, ultimaPruebaEn: { type: T.DATE }, ultimoError: { type: T.TEXT },
+}, { tableName: 'credenciales_pasarela', indexes: [{ unique: true, fields: [tenant.CAMPO, 'pasarela', 'ambiente'] }] });
+
+module.exports = { sequelize: s, Suscriptor, Usuario, UsuarioSuscriptor, ApiKey, PedidoIdempotente, CredencialPasarela, tdef, PROTEGIDOS };
