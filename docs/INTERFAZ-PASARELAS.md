@@ -11,13 +11,17 @@ Convención de marcas:
 
 ## 1. Qué se resuelve y qué no
 
-**Entra:** cobro con link de pago (checkout alojado por la pasarela), cobro en dos pasos (autorizar y capturar), consulta, reintegro total y parcial, cancelación, webhooks entrantes normalizados, webhooks salientes al suscriptor con reintentos, credenciales cifradas por suscriptor, idempotencia, registro de eventos inalterable y conciliación.
+**Entra (decisión de Kema del 10/12: link, tarjeta, QR y Point desde el inicio):** cobro con link de pago (checkout alojado por la pasarela), con tarjeta tokenizada, con QR y en terminales físicas (Point y equivalentes), cobro en dos pasos (autorizar y capturar), consulta, reintegro total y parcial, cancelación, webhooks entrantes normalizados, webhooks salientes al suscriptor con reintentos, credenciales cifradas por suscriptor, idempotencia, registro de eventos inalterable y conciliación.
 
-**No entra (por ahora):** suscripciones o débitos recurrentes, split o marketplace, terminales físicas (Point, POS), QR interoperable, retiros y liquidaciones. La interfaz deja lugar para agregarlas como capacidades nuevas sin romper lo existente.
+**No entra (por ahora):** suscripciones o débitos recurrentes, split o marketplace, retiros y liquidaciones. La interfaz deja lugar para agregarlas como capacidades nuevas sin romper lo existente.
 
-**Decisión de alcance PCI:** el orquestador **nunca recibe datos de tarjeta**. Hay dos modos de cobro:
+**Decisión de alcance PCI:** el orquestador **nunca recibe datos de tarjeta**. Hay cuatro modos de cobro:
 - `checkout` (por defecto): la pasarela aloja el formulario de pago y devuelve un link. Es el único modo obligatorio para las tres.
-- `token`: el sistema del suscriptor tokeniza la tarjeta en el navegador con la herramienta de la pasarela (Bricks / Card Form de Mercado Pago, tokenización de Mobbex, tokenización de Getnet) y nos manda solo el token. Es una capacidad opcional por pasarela.
+- `token`: el sistema del suscriptor tokeniza la tarjeta en el navegador con la herramienta de la pasarela (Bricks / Card Form de Mercado Pago, tokenización de Mobbex, tokenización de Getnet) y nos manda solo el token.
+- `qr`: la pasarela asocia el cobro a una caja con QR (estático, dinámico o híbrido) y el comprador paga escaneándolo.
+- `point`: el cobro se envía a una terminal física del comercio; la tarjeta la lee la terminal, nunca pasa por nosotros.
+
+`token`, `qr` y `point` son capacidades opcionales por pasarela (sección 3.2). QR y Point se detallan en la sección 3.3.
 
 ---
 
@@ -44,7 +48,7 @@ Convención de marcas:
 2. **Mobbex no firma sus webhooks.** Por eso, para todas las pasarelas, **el cuerpo del webhook nunca se toma como verdad**: solo dispara una consulta a la API de la pasarela con las credenciales del suscriptor. Para Mobbex, además, la URL lleva un token secreto (sección 10).
 3. **Mobbex no tiene clave de idempotencia**, pero rechaza dos pagos con la misma `reference`. Se usa el id del cobro como `reference` (sección 8).
 4. **Getnet trabaja en centavos.** Los importes se convierten dentro del adaptador; el resto del sistema solo ve decimales con moneda.
-5. **Mercado Pago empuja la Orders API** (`/v1/orders`) como reemplazo de Payments. El adaptador arranca con lo que ya funciona en gestión de bienes (Checkout Pro + Payments) y la interfaz no depende de cuál use por dentro. [SUPUESTO: la migración a Orders es una entrega posterior.]
+5. **Mercado Pago empuja la Orders API** (`/v1/orders`) como reemplazo de Payments, y **QR y Point solo se integran por Orders** (`type: 'qr'` y `type: 'point'`) [VERIFICADO]. Por eso el adaptador usa Orders para `token`, `qr` y `point`, y Checkout Pro (preferencias, como en gestión de bienes) para `checkout`. La interfaz no depende de cuál use por dentro.
 
 ---
 
@@ -81,6 +85,14 @@ adaptador = {
 
   validarWebhook(cred, pedidoHttp),                → { valido, motivo? }
   normalizarWebhook(pedidoHttp),                   → AvisoWebhook | null
+
+  // Opcionales: solo si capacidades().dispositivos.gestion es true (sección 3.3)
+  listarSucursales(cred),                          → Sucursal[]
+  crearSucursal(cred, datos),                      → Sucursal
+  listarCajas(cred, { sucursal? }),                → Caja[]
+  crearCaja(cred, datos),                          → Caja
+  listarTerminales(cred, { sucursal?, caja? }),    → Terminal[]
+  configurarTerminal(cred, idTerminal, { modo }),  → Terminal       // modo: 'pdv' | 'autonomo'
 }
 ```
 
@@ -96,13 +108,15 @@ adaptador = {
 pedido = {
   idCobro,               // id nuestro; se usa como referencia externa en la pasarela
   claveIdempotencia,     // derivada (sección 8), nunca la del suscriptor tal cual
-  modo: 'checkout' | 'token',
+  modo: 'checkout' | 'token' | 'qr' | 'point',
   captura: 'inmediata' | 'diferida',
   importe, moneda,       // decimal y código ISO 4217; hoy solo 'ARS'
   descripcion,
   items?: [{ titulo, cantidad, precioUnitario }],
   pagador?: { email, nombre, documento?: { tipo, numero } },
   token?, cuotas?, medioPago?,   // solo modo 'token'
+  qr?: { caja, tipo: 'dinamico' | 'estatico' | 'hibrido' },   // solo modo 'qr'; caja = id externo de la caja
+  point?: { terminal, imprimirTicket? },                       // solo modo 'point'
   urlRetorno?: { exito, fallo, pendiente },
   urlWebhook,            // la URL de entrada del orquestador para esta credencial (sección 10)
   venceEn?,              // fecha límite para pagar
@@ -115,7 +129,7 @@ pedido = {
 ```
 { idExterno?,            // id de la operación, si ya existe (modo token)
   idCheckout?,           // id del checkout o preferencia (modo checkout)
-  urlPago?, qr?,         // lo que el comprador usa para pagar
+  urlPago?, qr?,         // lo que el comprador usa para pagar; qr = texto EMVCo para dibujar (QR dinámico o híbrido)
   venceEn?,
   cobro?: CobroPasarela, // si la pasarela ya devolvió un estado (modo token)
   crudo }                // respuesta saneada, para el registro de eventos
@@ -159,14 +173,15 @@ pedido = {
 
 ```
 capacidades() → {
-  modos: ['checkout', 'token'],
+  modos: ['checkout', 'token', 'qr', 'point'],
   captura: { diferida: bool, parcial: bool, venceEnDias: number|null },
   reintegro: { total: bool, parcial: bool, multiplesParciales: bool, mismoDiaParcial: bool },
   cancelacion: bool,
   monedas: ['ARS'],
   requierePagador: ['email', 'nombre', 'documento'],   // campos obligatorios para esa pasarela
   webhookFirmado: bool,
-  conexionConUnClic: bool
+  conexionConUnClic: bool,
+  dispositivos: { qr: bool, point: bool, gestion: bool }   // gestion: los métodos opcionales de 3.3
 }
 ```
 
@@ -174,7 +189,8 @@ Valores iniciales:
 
 | Capacidad | Mercado Pago | Mobbex | Getnet |
 |---|---|---|---|
-| modos | checkout, token | checkout, token [SUPUESTO token] | checkout [A CONFIRMAR], token [A CONFIRMAR] |
+| modos | checkout, token, qr, point | checkout, token [SUPUESTO token]; qr y point A CONFIRMAR | checkout, token, point: A CONFIRMAR |
+| dispositivos.gestion | sí (sucursales, cajas, terminales) | A CONFIRMAR | A CONFIRMAR |
 | captura diferida / parcial | sí / sí [SUPUESTO parcial] | sí (solo crédito) / sí | sí / sí |
 | vence en días | 7 [SUPUESTO] | 15 | A CONFIRMAR |
 | reintegro parcial | sí, varios | sí; **no el mismo día** | A CONFIRMAR |
@@ -183,6 +199,31 @@ Valores iniciales:
 | conexionConUnClic | sí (OAuth) | sí (Dev Connect) | no |
 
 La API pública expone estas capacidades (`GET /api/v1/pasarelas`) para que el integrador sepa de antemano qué puede pedir.
+
+### 3.3 QR y Point (cobros presenciales)
+
+**Qué hace falta del lado del comercio.** En Mercado Pago el QR se asocia a una **caja** que pertenece a una **sucursal**, y la `caja` del pedido es el `external_id` que se le dio al crearla. Point necesita la **terminal** vinculada a la cuenta y en modo `PDV` (la maneja la caja del comercio) o `SELF_SERVICE` (autoservicio, en nuestro vocabulario `autonomo`) [VERIFICADO]. Por eso el contrato suma los métodos opcionales de gestión: el panel y la API los usan para que el suscriptor dé de alta sucursales y cajas y configure sus terminales sin entrar al panel de la pasarela. Se guardan como referencia en la tabla `dispositivos` (sección 7); la verdad sigue estando en la pasarela.
+
+**Tipos de los dispositivos:**
+```
+Sucursal = { idExterno, nombre, direccion?, crudo }
+Caja     = { idExterno, idCajaPasarela, sucursal, nombre, qrEstatico?: { texto, urlImagen }, crudo }
+Terminal = { idExterno, nombre, modo: 'pdv' | 'autonomo', sucursal?, caja?, crudo }
+```
+
+**Cómo se comporta cada modo:**
+
+| | QR | Point |
+|---|---|---|
+| Qué devuelve `crearCobro` | `idExterno` (la orden), estado `pendiente` y, en QR dinámico o híbrido, el texto `qr` para dibujarlo | `idExterno` (la orden) y estado `pendiente`; la terminal muestra el cobro |
+| Vencimiento | `venceEn` → `expiration_time`; Mercado Pago admite de 30 s a 3600 h, 15 min si no se manda [VERIFICADO] | De 30 s a 3 h; 15 min en `pdv` y 15 s en `autonomo` si no se manda [VERIFICADO] |
+| Cancelar | Solo mientras nadie pagó (`created`) [VERIFICADO] | En `created` es inmediato. Si la terminal ya lo tomó (`at_terminal`) es **asíncrono**: la pasarela responde 202, el adaptador devuelve el cobro en `pendiente` con `detalleOriginal: 'cancellation_requested'` y el cambio a `cancelado` llega por webhook o conciliación [VERIFICADO] |
+| Reintegro | Total o parcial por API, hasta 180 días [VERIFICADO] | Total o parcial por API, hasta 90 días; algunas marcas exigen hacerlo en la terminal (error `estado_no_permite_operacion` con mensaje que lo indique) [VERIFICADO] |
+| Captura diferida | No | No [SUPUESTO] |
+
+En Mercado Pago, la orden (`ORD…`) y el pago que contiene tienen ids distintos. El adaptador usa el de la orden como `idExterno` y guarda el del pago en `crudo`; los webhooks de tipo `order` se normalizan a `tipoRecurso: 'pago'` con el id de la orden.
+
+**Otras pasarelas.** Mobbex menciona operaciones con terminal (POS) en su API de reintegros (parámetro `terminal`) y QR interoperable como medio de pago, pero sin un flujo público para iniciar un cobro en una terminal o generar un QR por API [A CONFIRMAR CON LA PASARELA]. Getnet menciona consultar, cancelar y reintegrar transacciones de terminal por API, sin detallar cómo iniciarlas [A CONFIRMAR CON LA PASARELA]. Hasta confirmarlo, ambas declaran `dispositivos: { qr: false, point: false, gestion: false }` y la API responde 422 `operacion_no_soportada` con un mensaje que nombra las pasarelas que sí lo admiten.
 
 ---
 
@@ -232,7 +273,7 @@ en_disputa → aprobado | reintegrado | contracargo
 | `in_mediation` | `en_disputa` |
 | `charged_back` | `contracargo` |
 
-Si se migra a Orders API: `created`/`processing` → `pendiente`, `action_required + waiting_capture` → `autorizado`, `processed + accredited` → `aprobado`, `processed + partially_refunded` → `reintegro_parcial`, `failed` → `rechazado`, `canceled` → `cancelado`, `refunded` → `reintegrado` [VERIFICADO los valores de Orders].
+**Orders API** (la que usan `token`, `qr` y `point`): `created`/`at_terminal`/`processing` → `pendiente`, `action_required + waiting_capture` → `autorizado`, `processed + accredited` → `aprobado`, `processed + partially_refunded` → `reintegro_parcial`, `failed` → `rechazado`, `canceled`/`expired` → `cancelado`, `refunded` → `reintegrado` [VERIFICADO los valores de Orders; `expired` A CONFIRMAR].
 
 **Mobbex** (`status.code`) [VERIFICADO los códigos]:
 
@@ -331,6 +372,10 @@ Contenido de `datosCifrados` por pasarela:
 - `medioPago` (JSON sin datos de tarjeta salvo marca y últimos 4), `pagador` (JSON: email, nombre, documento)
 - `incierto` (bool, sección 8.2), `version` (entero; sube con cada evento), `ultimaConsultaEn`
 - `metadatos` (JSON libre del suscriptor, máx. 4 KB)
+
+**`dispositivos`**: referencia local de sucursales, cajas y terminales de la pasarela.
+- `id`, `suscriptorId`, `credencialId`, `tipo` (`sucursal`/`caja`/`terminal`), `idExterno`, `padreId?` (caja → sucursal), `nombre`, `modo?` (terminales), `datos` (JSON), `actualizadoEn`
+- Único: (`credencialId`, `tipo`, `idExterno`). Se refresca al listar desde la pasarela.
 
 **`operaciones`**: capturas, reintegros y cancelaciones pedidas por el suscriptor.
 - `id`, `suscriptorId`, `cobroId`, `tipo` (`captura`/`reintegro`/`cancelacion`), `importe`, `estado` (`pendiente`/`confirmada`/`fallida`/`incierta`), `idExterno`, `claveIdempotencia`, `error` (JSON)
@@ -467,6 +512,9 @@ La definición final va a `docs/openapi.yaml` cuando se implemente; esto fija la
 | `POST /api/v1/cobros/{id}/captura` | `{ importe? }` |
 | `POST /api/v1/cobros/{id}/reintegros` | `{ importe? }` |
 | `POST /api/v1/cobros/{id}/cancelacion` | — |
+| `GET/POST /api/v1/pasarelas/{pasarela}/sucursales` | Sucursales (si la pasarela admite gestión de dispositivos). |
+| `GET/POST /api/v1/pasarelas/{pasarela}/cajas` | Cajas con su QR estático. |
+| `GET /api/v1/pasarelas/{pasarela}/terminales` · `PATCH …/{id}` | Terminales y su modo (`pdv`/`autonomo`). |
 | `POST/GET/DELETE /api/v1/webhooks/destinos` | Destinos del suscriptor. |
 | `GET /api/v1/webhooks/entregas` · `POST …/{id}/reenvio` | Entregas e historial de intentos. |
 
@@ -476,7 +524,7 @@ La definición final va a `docs/openapi.yaml` cuando se implemente; esto fija la
 
 1. `errores.js`, `registro.js`, test de contrato con un adaptador falso.
 2. Modelo de datos y migraciones, `servicioCobros.aplicar` con el registro de eventos, idempotencia.
-3. Adaptador de Mercado Pago (desde gestión de bienes) y webhooks entrantes.
+3. Adaptador de Mercado Pago (desde gestión de bienes): link, tarjeta, QR y Point, con gestión de sucursales, cajas y terminales; webhooks entrantes.
 4. Webhooks salientes y conciliación.
 5. Adaptador de Mobbex (Dev Connect + checkout + dos pasos).
 6. Adaptador de Getnet, cuando haya sandbox y documentación completa.
@@ -485,11 +533,15 @@ La definición final va a `docs/openapi.yaml` cuando se implemente; esto fija la
 
 1. **Getnet:** pedir al comercial acceso al sandbox de la API regional y la documentación de Web Checkout, reintegros, estados y webhooks para Argentina. ¿El orquestador puede operar con credenciales de cada comercio sin homologar cada uno por separado?
 2. **Mobbex:** ¿el orquestador se registra como aplicación propia para usar Dev Connect (una sola `x-api-key`), o cada suscriptor carga la suya? Se recomienda Dev Connect.
-3. **Mercado Pago:** ¿se arranca con Payments (como gestión de bienes) o directamente con Orders API? Se recomienda Payments primero y migrar dentro del adaptador.
-4. ¿Monedas distintas de ARS en el corto plazo? Hoy el diseño las admite pero solo se habilita ARS.
-5. ¿El modo `token` se necesita desde el inicio o alcanza con link de pago?
+3. ¿Monedas distintas de ARS en el corto plazo? Hoy el diseño las admite pero solo se habilita ARS.
+4. **QR y Point en Mobbex y Getnet:** preguntar a cada una si permiten iniciar cobros en terminal o generar QR por API.
+
+_Resuelto el 10/12: link, tarjeta, QR y Point desde el inicio. Mercado Pago usa Orders para tarjeta, QR y Point, y Checkout Pro para link._
 
 ## 16. Fuentes (consultadas el 10/12/2026)
+
+- Mercado Pago, Point con Orders: https://www.mercadopago.com.ar/developers/en/docs/mp-point/payment-processing
+- Mercado Pago, QR con Orders: https://www.mercadopago.com.ar/developers/en/docs/qr-code/payment-processing
 
 - Mercado Pago, notificaciones webhooks y `x-signature`: https://www.mercadopago.com.ar/developers/en/docs/your-integrations/notifications/webhooks
 - Mercado Pago, estados de Orders: https://www.mercadopago.com.ar/developers/en/docs/checkout-pro-orders/payment-management/status/order-status
