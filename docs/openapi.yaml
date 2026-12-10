@@ -1,0 +1,225 @@
+openapi: 3.0.3
+info:
+  title: Orquestador de pagos
+  version: 0.1.0
+  description: |
+    API unificada para operar con varias pasarelas de pago (Mercado Pago, Mobbex, Getnet) usando las credenciales de cada suscriptor.
+    Normas de diseño: docs/GUIA-API.md. Todos los errores siguen el formato único `Error`.
+
+    **Autenticación:** `Authorization: Bearer <credencial>`, donde la credencial es
+    - una **API key** del suscriptor (`op_prueba_…` u `op_produccion_…`) para integraciones, o
+    - el **token de sesión** del panel (JWT) que devuelve `POST /sesiones`.
+servers:
+  - url: /api/v1
+tags:
+  - name: Servicio
+  - name: Sesiones
+  - name: API keys
+security:
+  - bearer: []
+paths:
+  /estado:
+    get:
+      tags: [Servicio]
+      summary: Estado del servicio
+      security: []
+      responses:
+        '200':
+          description: El servicio responde
+          content:
+            application/json:
+              example: { servicio: orquestador-pagos, version: 0.1.0, hora: '2026-12-10T21:30:00.000Z' }
+  /openapi.yaml:
+    get:
+      tags: [Servicio]
+      summary: Esta descripción OpenAPI
+      security: []
+      responses:
+        '200':
+          description: Documento OpenAPI en YAML
+  /sesiones:
+    post:
+      tags: [Sesiones]
+      summary: Iniciar sesión en el panel
+      description: Devuelve un token (JWT) para operar en un suscriptor. Si el usuario pertenece a varios y no se indica `suscriptorId`, responde 409 con las opciones.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [usuario, clave]
+              properties:
+                usuario: { type: string }
+                clave: { type: string, format: password }
+                suscriptorId: { type: integer }
+            example: { usuario: admin@comercio, clave: '••••••••••' }
+      responses:
+        '201':
+          description: Sesión iniciada
+          content:
+            application/json:
+              example:
+                token: eyJhbGciOiJIUzI1NiIs…
+                suscriptor: { id: 1, nombre: Comercio SA, rol: ADMIN }
+                suscriptores: [{ id: 1, nombre: Comercio SA, rol: ADMIN }]
+                usuario: { id: 1, usuario: admin@comercio, nombre: admin@comercio }
+        '400': { $ref: '#/components/responses/DatoInvalido' }
+        '401':
+          description: Usuario o clave incorrectos
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { codigo: usuario_o_clave_incorrectos, mensaje: Usuario o clave incorrectos. Revisalos y reintentá. } }
+        '409':
+          description: Hay que elegir el suscriptor
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { codigo: elegir_suscriptor, mensaje: 'Tu usuario opera en varios suscriptores: repetí el pedido indicando «suscriptorId» (uno de «opciones»).', campo: suscriptorId, opciones: [{ id: 1, nombre: Comercio SA, rol: ADMIN }, { id: 2, nombre: Otro SRL, rol: OPERADOR }] } }
+  /yo:
+    get:
+      tags: [Sesiones]
+      summary: Quién soy con esta credencial
+      description: Útil para probar una API key recién creada.
+      responses:
+        '200':
+          description: Suscriptor y tipo de credencial
+          content:
+            application/json:
+              examples:
+                apiKey: { value: { tipo: apikey, suscriptor: { id: 1, nombre: Comercio SA }, ambiente: prueba } }
+                panel: { value: { tipo: usuario, suscriptor: { id: 1, nombre: Comercio SA }, usuarioId: 1, rol: ADMIN } }
+        '401': { $ref: '#/components/responses/SinCredencial' }
+        '403': { $ref: '#/components/responses/SuscriptorDeshabilitado' }
+        '429': { $ref: '#/components/responses/DemasiadosPedidos' }
+  /api-keys:
+    get:
+      tags: [API keys]
+      summary: Listar las API keys del suscriptor
+      description: Solo con sesión del panel. Nunca devuelve la clave completa, solo su prefijo.
+      parameters:
+        - { $ref: '#/components/parameters/limite' }
+        - { $ref: '#/components/parameters/cursor' }
+        - { name: ambiente, in: query, schema: { type: string, enum: [prueba, produccion] } }
+      responses:
+        '200':
+          description: Una página de API keys
+          content:
+            application/json:
+              example: { datos: [{ id: 3, nombre: Tienda web, ambiente: prueba, prefijo: op_prueba_3fA9xQ, activa: true, revocadaEn: null, ultimoUso: null, creadaEn: '2026-12-10T21:30:00.000Z' }], siguiente: null }
+        '400': { $ref: '#/components/responses/DatoInvalido' }
+        '401': { $ref: '#/components/responses/SinCredencial' }
+        '403': { $ref: '#/components/responses/SoloPanel' }
+    post:
+      tags: [API keys]
+      summary: Crear una API key
+      description: Solo un usuario con rol ADMIN, desde el panel. La clave completa se devuelve **una única vez**, en esta respuesta.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [nombre, ambiente]
+              properties:
+                nombre: { type: string, maxLength: 100 }
+                ambiente: { type: string, enum: [prueba, produccion] }
+            example: { nombre: Tienda web, ambiente: prueba }
+      responses:
+        '201':
+          description: API key creada
+          content:
+            application/json:
+              example: { id: 3, nombre: Tienda web, ambiente: prueba, prefijo: op_prueba_3fA9xQ, activa: true, revocadaEn: null, ultimoUso: null, creadaEn: '2026-12-10T21:30:00.000Z', clave: op_prueba_3fA9xQ…, aviso: 'Guardá la clave ahora: no se vuelve a mostrar.' }
+        '400':
+          description: Dato inválido
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { codigo: ambiente_invalido, mensaje: «ambiente» debe ser prueba o produccion., campo: ambiente } }
+        '401': { $ref: '#/components/responses/SinCredencial' }
+        '403': { $ref: '#/components/responses/SoloPanel' }
+  /api-keys/{id}/revocar:
+    post:
+      tags: [API keys]
+      summary: Revocar una API key
+      description: No se borra; queda en el listado como inactiva y deja de autenticar en el acto.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        '200':
+          description: API key revocada
+          content:
+            application/json:
+              example: { id: 3, nombre: Tienda web, ambiente: prueba, prefijo: op_prueba_3fA9xQ, activa: false, revocadaEn: '2026-12-10T22:00:00.000Z', ultimoUso: null, creadaEn: '2026-12-10T21:30:00.000Z' }
+        '401': { $ref: '#/components/responses/SinCredencial' }
+        '403': { $ref: '#/components/responses/SoloPanel' }
+        '404':
+          description: No existe (o es de otro suscriptor)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { codigo: api_key_inexistente, mensaje: No existe esa API key. Revisá el id en GET /api/v1/api-keys. } }
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      description: API key del suscriptor (op_…) o token de sesión del panel
+  parameters:
+    limite: { name: limite, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
+    cursor: { name: cursor, in: query, description: Valor de «siguiente» de la página anterior, schema: { type: string } }
+  headers:
+    RateLimit-Limit: { schema: { type: integer }, description: Pedidos permitidos por minuto }
+    RateLimit-Remaining: { schema: { type: integer }, description: Pedidos que quedan en el minuto actual }
+    RateLimit-Reset: { schema: { type: integer }, description: Segundos hasta que se renueva el cupo }
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [codigo, mensaje]
+          properties:
+            codigo: { type: string, description: 'Estable, en snake_case: programá contra este valor' }
+            mensaje: { type: string, description: Qué pasó y qué hacer, en español }
+            campo: { type: string }
+            pasarela: { type: string }
+            detallePasarela: { type: object, description: Respuesta original de la pasarela }
+            opciones: { type: array, items: {}, description: Valores entre los que hay que elegir }
+  responses:
+    DatoInvalido:
+      description: Dato inválido
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { error: { codigo: dato_requerido, mensaje: Completá «usuario»., campo: usuario } }
+    SinCredencial:
+      description: Falta la credencial o no es válida
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { error: { codigo: sin_credencial, mensaje: 'Falta la credencial: enviá  Authorization: Bearer <API key o token de sesión>.' } }
+    SoloPanel:
+      description: Hace falta sesión del panel (o el rol ADMIN)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { error: { codigo: solo_panel, mensaje: 'Esta operación se hace desde el panel, con usuario y clave, no con una API key.' } }
+    SuscriptorDeshabilitado:
+      description: La suscripción está deshabilitada
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { error: { codigo: suscriptor_deshabilitado, mensaje: Tu suscripción está deshabilitada. Comunicate con la plataforma para rehabilitarla. } }
+    DemasiadosPedidos:
+      description: Se superó el límite de pedidos por minuto
+      headers:
+        Retry-After: { schema: { type: integer } }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { error: { codigo: demasiados_pedidos, mensaje: Superaste los 600 pedidos por minuto. Esperá 12 segundos y reintentá. } }
