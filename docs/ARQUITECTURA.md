@@ -54,17 +54,18 @@ Se reutiliza `src/tenant.js` de gestión de bienes, con **suscriptor** en lugar 
 
 ## 5. Pasarelas: un adaptador por pasarela
 
-Cada pasarela implementa la misma interfaz (`src/pasarelas/interfaz.js`). Lo específico de cada una queda dentro de su carpeta:
+Cada pasarela implementa la misma interfaz. **El contrato completo, los estados, el modelo de datos, la idempotencia y los webhooks están en [`INTERFAZ-PASARELAS.md`](INTERFAZ-PASARELAS.md)**, que manda donde este resumen difiera. Lo específico de cada una queda dentro de su carpeta:
 
 - `probarCredenciales(credenciales)`
 - `crearCobro(pedido)` → cobro normalizado (incluye link de pago o QR cuando corresponde)
 - `consultarCobro(idExterno)`
+- `capturar(idExterno, importe?)` (cobros en dos pasos)
 - `reintegrar(idExterno, importe?)` (total o parcial)
 - `cancelar(idExterno)`
 - `validarWebhook(pedidoHttp)` y `normalizarWebhook(cuerpo)` → evento normalizado
 - `capacidades()` → qué soporta (reintegro parcial, QR, Point, suscripciones…), para que la API responda con claridad cuando algo no aplica.
 
-**Estados unificados del cobro:** `pendiente`, `aprobado`, `rechazado`, `cancelado`, `reintegrado`, `reintegro_parcial`, `en_disputa`. Cada adaptador traduce los estados propios de su pasarela a estos y conserva el original en el evento.
+**Estados unificados del cobro:** `pendiente`, `autorizado`, `aprobado`, `rechazado`, `cancelado`, `reintegrado`, `reintegro_parcial`, `en_disputa`, `contracargo`. Cada adaptador traduce los estados propios de su pasarela a estos y conserva el original en el evento.
 
 **Pasarelas soportadas (decisión del 10/12), en este orden:**
 
