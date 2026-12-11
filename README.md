@@ -7,6 +7,7 @@ Toma el stack, la arquitectura, la forma de trabajo y la guía de interfaz del p
 ## Documentos
 - [`CLAUDE.md`](CLAUDE.md): normas del proyecto.
 - [`docs/ARQUITECTURA.md`](docs/ARQUITECTURA.md): stack, capas, adaptadores de pasarela, multisuscriptor, secretos, CI/CD.
+- [`docs/INTERFAZ-PASARELAS.md`](docs/INTERFAZ-PASARELAS.md): contrato común de las pasarelas (Mercado Pago, Mobbex, Getnet), estados, modelo de datos, idempotencia, eventos y webhooks.
 - [`docs/GUIA-API.md`](docs/GUIA-API.md): cómo se diseña cada endpoint y lista de revisión.
 - [`docs/GUIA-UI.md`](docs/GUIA-UI.md): guía de interfaz del panel del suscriptor.
 - [`docs/openapi.yaml`](docs/openapi.yaml): descripción OpenAPI de la API (también en `GET /api/v1/openapi.yaml`).
@@ -47,6 +48,13 @@ curl -X POST http://localhost:3100/api/v1/pasarelas/mercadopago/prueba -H "autho
 Los pasos que faltan del ejemplo de punta a punta (cobrar → recibir el webhook) se agregan con el servicio de cobros.
 
 ## Versiones
+
+### 0.2.1: diseño de la interfaz común de pasarelas
+Documento `docs/INTERFAZ-PASARELAS.md`, que fija el contrato de los adaptadores antes de escribirlos y es el que siguen las versiones 0.1.0 y 0.2.0.
+- Contrato del adaptador, capacidades, errores normalizados y registro de adaptadores.
+- Estados unificados (se agregan `autorizado` y `contracargo`) con la tabla de traducción de cada pasarela.
+- Cuatro modos de cobro: link, tarjeta con token, QR y Point, con lo que admite cada pasarela según su documentación (revisada el 10 y el 11/12).
+- Modelo de datos, idempotencia de punta a punta, registro de eventos inalterable, webhooks de entrada y de salida con reintentos, y conciliación.
 
 ### 0.2.0: credenciales cifradas por suscriptor y adaptador de Mercado Pago
 Primera pasarela, sobre el contrato de `docs/INTERFAZ-PASARELAS.md`. Todavía no hay endpoints de cobros: este adaptador es lo que va a usar el servicio de cobros.
