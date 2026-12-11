@@ -1,6 +1,6 @@
 {
   "name": "orquestador-pagos",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "API REST para operar con varias pasarelas de pago de forma unificada, con las credenciales de cada suscriptor",
   "main": "src/server.js",
   "private": true,

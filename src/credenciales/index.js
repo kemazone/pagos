@@ -114,6 +114,21 @@ async function usar(pasarela, ambiente) {
   try { return { ...(await paraUsar(f)), idCuenta: f.idCuentaPasarela || undefined }; } catch (e) { await marcarError(f, e); throw e; }
 }
 
+// Para el servicio de cobros: credenciales descifradas, id de la credencial y URL de webhook que se manda a la pasarela.
+// Por pasarela y ambiente (cobro nuevo) o por id (operaciones, webhooks y conciliación sobre un cobro existente).
+async function paraOperar(pasarela, ambiente) { return operar(await obtenerFila(pasarela, ambiente)); }
+async function paraOperarPorId(id) {
+  const f = await E.CredencialPasarela.findByPk(id);
+  if (!f || f.estado === 'revocada') throw new ErrorApi(422, 'credenciales_invalidas', 'Las credenciales con las que se creó este cobro ya no están: volvé a cargarlas en Pasarelas para poder operarlo.', { pasarela: f ? f.pasarela : undefined });
+  return operar(f);
+}
+async function operar(f) {
+  try {
+    const cred = { ...(await paraUsar(f)), idCuenta: f.idCuentaPasarela || undefined };
+    return { cred, credencialId: f.id, pasarela: f.pasarela, ambiente: f.ambiente, urlWebhook: urlWebhook(f.pasarela, descifrar(f.tokenWebhookCifrado)) };
+  } catch (e) { await marcarError(f, e); throw e; }
+}
+
 // Prueba contra la pasarela: guarda la cuenta, la hora y el resultado
 async function probar(pasarela, ambiente) {
   const f = await obtenerFila(pasarela, ambiente), a = registro.obtener(pasarela);
@@ -172,4 +187,4 @@ async function completarOAuth(pasarela, query = {}) {
   });
 }
 
-module.exports = { AMBIENTES, guardar, ver, listar, revocar, probar, paraUsar, usar, porTokenWebhook, iniciarOAuth, completarOAuth, publico, urlWebhook, _state: { firmarState, leerState } };
+module.exports = { AMBIENTES, guardar, ver, listar, revocar, probar, paraUsar, usar, paraOperar, paraOperarPorId, marcarError, porTokenWebhook, iniciarOAuth, completarOAuth, publico, urlWebhook, _state: { firmarState, leerState } };

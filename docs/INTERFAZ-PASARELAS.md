@@ -544,6 +544,8 @@ La definición final va a `docs/openapi.yaml` cuando se implemente; esto fija la
 5. Adaptador de Mobbex (Dev Connect + checkout + dos pasos, QR dinámico y terminal). Hecho en 0.4.0 (`src/pasarelas/mobbex`).
 6. Adaptador de Getnet, cuando haya sandbox y documentación completa.
 
+_Hecho: 1 (0.2.0), 3 (0.2.0) y 2 y 4 (0.4.0: servicio de cobros, eventos, idempotencia, webhooks entrantes y salientes, conciliación). La tabla `dispositivos` no se creó: sucursales, cajas y terminales se leen siempre de la pasarela. El trigger de SQL Server sobre `eventos_cobro` queda pendiente; hoy lo protegen los hooks del modelo._
+
 ## 15. Preguntas abiertas
 
 1. **Getnet:** pedir al equipo de integración credenciales de sandbox (API regional y Web Checkout) y la configuración de Integrated POS Cloud2Cloud, que no está publicada. ¿El orquestador puede operar con las credenciales de cada comercio sin homologar cada uno por separado? Los webhooks no funcionan en sandbox: ¿cómo se prueban?

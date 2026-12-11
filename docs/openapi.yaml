@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Orquestador de pagos
-  version: 0.4.1
+  version: 0.4.2
   description: |
     API unificada para operar con varias pasarelas de pago (Mercado Pago, Mobbex, Getnet) usando las credenciales de cada suscriptor.
     Normas de diseño: docs/GUIA-API.md. Todos los errores siguen el formato único `Error`.
@@ -26,6 +26,7 @@ tags:
   - name: Equipo
   - name: Plataforma
   - name: Pasarelas
+  - name: Cobros
   - name: Webhooks
 security:
   - bearer: []
@@ -846,7 +847,8 @@ paths:
       summary: Avisos de las pasarelas (la URL que se configura en la pasarela)
       description: |
         Público. El token identifica la credencial (suscriptor, pasarela y ambiente): se obtiene en `urlWebhook` de las credenciales.
-        Se valida la firma de la pasarela (Mercado Pago, `x-signature` con la clave secreta de webhooks) y se responde enseguida; el estado del cobro se confirma siempre consultando a la pasarela, nunca se toma del aviso.
+        Se valida la firma de la pasarela (Mercado Pago, `x-signature` con la clave secreta de webhooks), se guarda el aviso y se responde enseguida; un aviso idéntico a uno ya recibido no se procesa otra vez.
+        El estado del cobro se confirma siempre consultando a la pasarela, nunca se toma del aviso. Si la consulta falla se reintenta a 1, 5, 15 y 60 minutos; después lo retoma la conciliación.
       security: []
       parameters:
         - { $ref: '#/components/parameters/pasarela' }
@@ -873,6 +875,315 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
               example: { error: { codigo: webhook_inexistente, mensaje: URL de notificaciones inexistente. Copiá la URL de Pasarelas > credenciales. } }
+  /cobros:
+    post:
+      tags: [Cobros]
+      summary: Crear un cobro
+      description: |
+        Crea el cobro en la pasarela con las credenciales del suscriptor. `Idempotency-Key` es obligatoria: repetir el pedido con la misma clave devuelve la misma respuesta sin cobrar dos veces.
+        Modos: `checkout` (link de pago, `urlPago`), `token` (tarjeta tokenizada por la pasarela en el navegador; nunca se envían datos de tarjeta), `qr` y `point` (presenciales, ver `GET /pasarelas` y las cajas y terminales de la pasarela).
+        Con una API key el ambiente es el de la clave; desde el panel se indica `ambiente`.
+        Si la pasarela no responde, el cobro queda `incierto` y se responde 504 con su id en `error.cobro`: repetí el pedido con **la misma** clave y recibís el estado real (200).
+      parameters:
+        - { $ref: '#/components/parameters/idempotencia' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pasarela, importe]
+              properties:
+                pasarela: { type: string, example: mercadopago }
+                importe: { type: number, description: 'Mayor que cero, hasta 2 decimales' }
+                moneda: { type: string, default: ARS }
+                modo: { type: string, enum: [checkout, token, qr, point], default: checkout }
+                captura: { type: string, enum: [inmediata, diferida], default: inmediata }
+                descripcion: { type: string, maxLength: 250 }
+                referencia: { type: string, maxLength: 100, description: 'Tu identificador (único por suscriptor)' }
+                ambiente: { type: string, enum: [prueba, produccion], description: Solo desde el panel }
+                items: { type: array, items: { type: object, properties: { titulo: { type: string }, cantidad: { type: integer }, precioUnitario: { type: number } } } }
+                pagador: { type: object, properties: { email: { type: string }, nombre: { type: string }, documento: { type: object, properties: { tipo: { type: string }, numero: { type: string } } } } }
+                token: { type: string, description: 'Modo token: el token de tarjeta que generó la pasarela' }
+                cuotas: { type: integer }
+                medioPago: { type: string }
+                qr: { type: object, properties: { caja: { type: string }, tipo: { type: string, enum: [dinamico, estatico, hibrido] } } }
+                point: { type: object, properties: { terminal: { type: string }, imprimirTicket: { type: boolean } } }
+                urlRetorno: { type: object, properties: { exito: { type: string }, fallo: { type: string }, pendiente: { type: string } } }
+                venceEn: { type: string, format: date-time }
+                metadatos: { type: object, description: 'Libre, hasta 4 KB' }
+            example: { pasarela: mercadopago, importe: 1500.5, descripcion: Pedido 1043, referencia: PED-1043, urlRetorno: { exito: 'https://tienda.example/gracias' } }
+      responses:
+        '201':
+          description: Cobro creado
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Cobro' }
+              examples:
+                cobro: { $ref: '#/components/examples/Cobro' }
+        '200':
+          description: Mismo Idempotency-Key que un cobro que había quedado incierto; estado real
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Cobro' }
+        '400':
+          description: Dato inválido, falta Idempotency-Key o se enviaron datos de tarjeta
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { codigo: importe_invalido, mensaje: '«importe» es un número mayor que cero con hasta 2 decimales, por ejemplo 1500.50 (no un texto).', campo: importe } }
+        '401': { $ref: '#/components/responses/SinCredencial' }
+        '404': { $ref: '#/components/responses/CredencialesInexistentes' }
+        '409':
+          description: Referencia repetida, o Idempotency-Key usada con otro pedido o todavía en curso
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { codigo: referencia_duplicada, mensaje: 'Ya hay un cobro con la referencia «PED-1043». Usá otra referencia o consultá ese cobro con GET /api/v1/cobros?referencia=…', campo: referencia } }
+        '422':
+          description: La pasarela no admite ese modo, captura o moneda, o rechazó las credenciales
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { codigo: operacion_no_soportada, mensaje: 'Mercado Pago no admite el modo «cripto». Admite: checkout, token, qr, point.', campo: modo, pasarela: mercadopago } }
+        '502': { $ref: '#/components/responses/PasarelaNoDisponible' }
+        '504': { $ref: '#/components/responses/CobroIncierto' }
+    get:
+      tags: [Cobros]
+      summary: Listar cobros
+      description: Del más nuevo al más viejo. Con una API key, solo los de su ambiente.
+      parameters:
+        - { name: estado, in: query, description: 'Uno o varios separados por coma', schema: { type: string } }
+        - { name: pasarela, in: query, schema: { type: string } }
+        - { name: referencia, in: query, schema: { type: string } }
+        - { name: desde, in: query, schema: { type: string, format: date-time } }
+        - { name: hasta, in: query, schema: { type: string, format: date-time } }
+        - { $ref: '#/components/parameters/ambiente' }
+        - { $ref: '#/components/parameters/limite' }
+        - { $ref: '#/components/parameters/cursor' }
+      responses:
+        '200':
+          description: Página de cobros
+          content:
+            application/json:
+              example: { datos: [{ id: 3f0c9a52-6b1e-5d2a-9c41-7e8b0a1d2c3f, pasarela: mercadopago, ambiente: prueba, idExterno: '1325678901', referencia: PED-1043, importe: 1500.5, moneda: ARS, modo: checkout, estado: aprobado, importeReintegrado: 0, version: 2, creadoEn: '2026-12-11T14:02:10.000Z' }], siguiente: null }
+        '400':
+          description: Filtro inválido
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { codigo: dato_invalido, mensaje: '«desde» es una fecha ISO 8601, por ejemplo 2026-12-01T00:00:00-03:00.', campo: desde } }
+        '401': { $ref: '#/components/responses/SinCredencial' }
+  /cobros/{id}:
+    get:
+      tags: [Cobros]
+      summary: Consultar un cobro
+      description: Con `?actualizar=1` se consulta a la pasarela antes de responder (si cambió algo, queda el evento).
+      parameters:
+        - { $ref: '#/components/parameters/idCobro' }
+        - { name: actualizar, in: query, schema: { type: string, enum: ['1'] } }
+      responses:
+        '200':
+          description: El cobro
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Cobro' }
+              examples:
+                cobro: { $ref: '#/components/examples/Cobro' }
+        '401': { $ref: '#/components/responses/SinCredencial' }
+        '404': { $ref: '#/components/responses/CobroInexistente' }
+  /cobros/{id}/eventos:
+    get:
+      tags: [Cobros]
+      summary: Historial del cobro
+      description: Registro inalterable de cada cambio, en orden (`secuencia` = versión del cobro después del evento).
+      parameters:
+        - { $ref: '#/components/parameters/idCobro' }
+      responses:
+        '200':
+          description: Eventos en orden
+          content:
+            application/json:
+              example:
+                datos:
+                  - { id: '81', secuencia: 1, tipo: cobro.creado, origen: api, actor: 'apikey:3', estadoAnterior: null, estadoNuevo: pendiente, importe: null, idExterno: null, transicionAtipica: false, creadoEn: '2026-12-11T14:02:10.000Z' }
+                  - { id: '84', secuencia: 2, tipo: cobro.aprobado, origen: webhook, actor: null, estadoAnterior: pendiente, estadoNuevo: aprobado, estadoOriginal: approved, detalleOriginal: accredited, idExterno: '1325678901', transicionAtipica: false, creadoEn: '2026-12-11T14:03:41.000Z' }
+        '404': { $ref: '#/components/responses/CobroInexistente' }
+  /cobros/{id}/captura:
+    post:
+      tags: [Cobros]
+      summary: Capturar un cobro autorizado
+      description: Total, o parcial con `importe` si la pasarela lo admite.
+      parameters:
+        - { $ref: '#/components/parameters/idCobro' }
+        - { $ref: '#/components/parameters/idempotencia' }
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, properties: { importe: { type: number } } }
+            example: { importe: 1200 }
+      responses:
+        '200':
+          description: El cobro después de la captura
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Cobro' }
+        '404': { $ref: '#/components/responses/CobroInexistente' }
+        '409': { $ref: '#/components/responses/EstadoNoPermite' }
+        '504': { $ref: '#/components/responses/CobroIncierto' }
+  /cobros/{id}/reintegros:
+    post:
+      tags: [Cobros]
+      summary: Reintegrar (devolver) un cobro
+      description: Sin `importe` devuelve lo que queda; con `importe`, un reintegro parcial. No se puede devolver más de lo cobrado menos lo ya devuelto.
+      parameters:
+        - { $ref: '#/components/parameters/idCobro' }
+        - { $ref: '#/components/parameters/idempotencia' }
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, properties: { importe: { type: number } } }
+            example: { importe: 300 }
+      responses:
+        '200':
+          description: El cobro después del reintegro
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Cobro' }
+        '400':
+          description: Importe mayor que lo disponible
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { codigo: importe_invalido, mensaje: 'Se puede reintegrar como máximo 1200.5 (lo cobrado menos lo ya devuelto).', campo: importe } }
+        '404': { $ref: '#/components/responses/CobroInexistente' }
+        '409': { $ref: '#/components/responses/EstadoNoPermite' }
+        '422':
+          description: La pasarela no admite ese reintegro
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { codigo: operacion_no_soportada, mensaje: 'Mobbex no admite reintegros parciales: omití «importe» para devolver el total.', pasarela: mobbex } }
+        '504': { $ref: '#/components/responses/CobroIncierto' }
+  /cobros/{id}/cancelacion:
+    post:
+      tags: [Cobros]
+      summary: Cancelar un cobro pendiente o autorizado
+      description: Un link de pago que todavía no tiene pago se cancela en el orquestador (`detalleOriginal = cancelado_en_orquestador`). Para un cobro aprobado se usa el reintegro.
+      parameters:
+        - { $ref: '#/components/parameters/idCobro' }
+        - { $ref: '#/components/parameters/idempotencia' }
+      responses:
+        '200':
+          description: El cobro después de la cancelación
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Cobro' }
+        '404': { $ref: '#/components/responses/CobroInexistente' }
+        '409': { $ref: '#/components/responses/EstadoNoPermite' }
+        '504': { $ref: '#/components/responses/CobroIncierto' }
+  /webhooks/destinos:
+    get:
+      tags: [Webhooks]
+      summary: Destinos de tus webhooks
+      parameters:
+        - { $ref: '#/components/parameters/ambiente' }
+      responses:
+        '200':
+          description: Destinos activos (sin el secreto)
+          content:
+            application/json:
+              example: { datos: [{ id: 4, ambiente: prueba, url: 'https://tienda.example/pagos/webhook', eventos: ['*'], descripcion: Tienda, activo: true, creadoEn: '2026-12-11T13:00:00.000Z' }] }
+        '401': { $ref: '#/components/responses/SinCredencial' }
+    post:
+      tags: [Webhooks]
+      summary: Registrar una URL para recibir los eventos de tus cobros
+      description: |
+        Cada evento `cobro.*` se envía por POST con `Pagos-Evento-Id` y `Pagos-Firma: t=<segundos>,v1=<hex HMAC-SHA256(secreto, t + "." + cuerpo)>`.
+        Se considera entregado con un 2xx en 10 segundos; si no, se reintenta a 1 min, 5 min, 15 min, 1 h, 3 h, 6 h, 12 h y 24 h.
+        El orden no se garantiza: usá `cobro.version` para descartar un evento más viejo que el último que procesaste.
+        El secreto se muestra una sola vez. Con una API key, el ambiente es el de la clave; desde el panel hace falta el rol ADMIN.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [url]
+              properties:
+                url: { type: string, description: 'https, accesible desde internet' }
+                eventos: { type: array, items: { type: string }, description: 'Tipos de evento, o ["*"] (todos, por defecto)' }
+                ambiente: { type: string, enum: [prueba, produccion] }
+                descripcion: { type: string }
+            example: { url: 'https://tienda.example/pagos/webhook', eventos: [cobro.aprobado, cobro.reintegrado] }
+      responses:
+        '201':
+          description: Destino creado; el secreto se muestra esta única vez
+          content:
+            application/json:
+              example: { id: 4, ambiente: prueba, url: 'https://tienda.example/pagos/webhook', eventos: [cobro.aprobado, cobro.reintegrado], activo: true, secreto: whsec_Q2l0YS1kZS1lamVtcGxv, aviso: 'Guardá el secreto ahora: no se vuelve a mostrar. Con él verificás el encabezado Pagos-Firma.' }
+        '400':
+          description: URL o eventos inválidos
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { codigo: url_invalida, mensaje: 'La URL del destino tiene que ser https://… y accesible desde internet.', campo: url } }
+        '401': { $ref: '#/components/responses/SinCredencial' }
+  /webhooks/destinos/{id}:
+    delete:
+      tags: [Webhooks]
+      summary: Desactivar un destino
+      description: Deja de recibir eventos; sus entregas pendientes pasan a fallidas. El historial se conserva.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        '200':
+          description: Destino desactivado
+          content:
+            application/json:
+              example: { id: 4, ambiente: prueba, url: 'https://tienda.example/pagos/webhook', eventos: ['*'], activo: false }
+        '404':
+          description: No existe (o es de otro suscriptor)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { codigo: destino_inexistente, mensaje: No existe ese destino de webhooks. Revisá el id en GET /api/v1/webhooks/destinos. } }
+  /webhooks/entregas:
+    get:
+      tags: [Webhooks]
+      summary: Entregas de webhooks y sus intentos
+      parameters:
+        - { name: estado, in: query, schema: { type: string, enum: [pendiente, entregada, fallida] } }
+        - { name: destino, in: query, schema: { type: integer } }
+        - { $ref: '#/components/parameters/ambiente' }
+        - { $ref: '#/components/parameters/limite' }
+        - { $ref: '#/components/parameters/cursor' }
+      responses:
+        '200':
+          description: Página de entregas
+          content:
+            application/json:
+              example: { datos: [{ id: 120, destinoId: 4, eventoId: '84', tipoEvento: cobro.aprobado, estado: pendiente, intentos: 2, proximoIntentoEn: '2026-12-11T14:20:41.000Z', ultimoCodigoHttp: 503, ultimoError: HTTP 503, entregadaEn: null, creadaEn: '2026-12-11T14:03:41.000Z' }], siguiente: null }
+        '401': { $ref: '#/components/responses/SinCredencial' }
+  /webhooks/entregas/{id}/reenvio:
+    post:
+      tags: [Webhooks]
+      summary: Reenviar una entrega ahora
+      description: Mismo cuerpo y mismo `Pagos-Evento-Id`. Sirve para una entrega fallida después de arreglar tu servidor.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        '200':
+          description: Resultado del intento
+          content:
+            application/json:
+              example: { id: 120, destinoId: 4, eventoId: '84', tipoEvento: cobro.aprobado, estado: entregada, intentos: 3, ultimoCodigoHttp: 200, entregadaEn: '2026-12-11T15:00:02.000Z' }
+        '404':
+          description: No existe (o es de otro suscriptor)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { codigo: entrega_inexistente, mensaje: No existe esa entrega. Revisá el id en GET /api/v1/webhooks/entregas. } }
 components:
   securitySchemes:
     bearer:
@@ -884,11 +1195,40 @@ components:
     ambiente: { name: ambiente, in: query, description: 'prueba o produccion. Con una API key, si falta, se usa el de la clave', schema: { type: string, enum: [prueba, produccion] } }
     pasarela: { name: pasarela, in: path, required: true, schema: { type: string, enum: [mercadopago] } }
     cursor: { name: cursor, in: query, description: Valor de «siguiente» de la página anterior, schema: { type: string } }
+    idCobro: { name: id, in: path, required: true, description: 'Id del cobro (UUID)', schema: { type: string, format: uuid } }
+    idempotencia: { name: Idempotency-Key, in: header, required: true, description: 'Único por operación (por ejemplo un UUID). Reutilizalo si reintentás.', schema: { type: string, maxLength: 255 } }
+  examples:
+    Cobro:
+      value: { id: 3f0c9a52-6b1e-5d2a-9c41-7e8b0a1d2c3f, pasarela: mercadopago, ambiente: prueba, idExterno: null, idCheckout: 123456789-a1b2c3d4, referencia: PED-1043, descripcion: Pedido 1043, importe: 1500.5, moneda: ARS, modo: checkout, captura: inmediata, estado: pendiente, estadoOriginal: null, detalleOriginal: null, importeCapturado: 0, importeReintegrado: 0, medioPago: null, pagador: null, urlPago: 'https://www.mercadopago.com.ar/checkout/v1/redirect?pref_id=123456789-a1b2c3d4', qr: null, venceEn: null, incierto: false, version: 1, metadatos: null, creadoEn: '2026-12-11T14:02:10.000Z', actualizadoEn: '2026-12-11T14:02:10.000Z' }
   headers:
     RateLimit-Limit: { schema: { type: integer }, description: Pedidos permitidos por minuto }
     RateLimit-Remaining: { schema: { type: integer }, description: Pedidos que quedan en el minuto actual }
     RateLimit-Reset: { schema: { type: integer }, description: Segundos hasta que se renueva el cupo }
   schemas:
+    Cobro:
+      type: object
+      properties:
+        id: { type: string, format: uuid, description: 'Id del cobro; también es la referencia externa en la pasarela' }
+        pasarela: { type: string }
+        ambiente: { type: string, enum: [prueba, produccion] }
+        idExterno: { type: string, nullable: true, description: 'Id del pago u orden en la pasarela (del mejor intento)' }
+        idCheckout: { type: string, nullable: true }
+        referencia: { type: string, nullable: true }
+        importe: { type: number }
+        moneda: { type: string }
+        modo: { type: string, enum: [checkout, token, qr, point] }
+        captura: { type: string, enum: [inmediata, diferida] }
+        estado: { type: string, enum: [pendiente, autorizado, aprobado, rechazado, cancelado, reintegro_parcial, reintegrado, en_disputa, contracargo] }
+        estadoOriginal: { type: string, nullable: true }
+        detalleOriginal: { type: string, nullable: true }
+        importeCapturado: { type: number }
+        importeReintegrado: { type: number }
+        medioPago: { type: object, nullable: true, description: 'tipo, marca, ultimos4, cuotas; nunca el número de tarjeta' }
+        urlPago: { type: string, nullable: true }
+        qr: { type: string, nullable: true, description: 'Texto EMVCo para dibujar el QR' }
+        incierto: { type: boolean, description: 'La pasarela no respondió a la última operación; se está averiguando qué pasó' }
+        version: { type: integer, description: 'Sube con cada evento: sirve para ordenar los webhooks' }
+        metadatos: { type: object, nullable: true }
     Error:
       type: object
       required: [error]
@@ -903,6 +1243,7 @@ components:
             pasarela: { type: string }
             detallePasarela: { type: object, description: Respuesta original de la pasarela }
             opciones: { type: array, items: {}, description: Valores entre los que hay que elegir }
+            cobro: { type: object, description: 'Cuando la pasarela no respondió: el cobro incierto ({ id, estado, incierto })' }
   responses:
     DatoInvalido:
       description: Dato inválido
@@ -960,6 +1301,24 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
           example: { error: { codigo: pasarela_no_disponible, mensaje: Mercado Pago no está respondiendo bien. Reintentá en unos minutos., pasarela: mercadopago, detallePasarela: { http: 503 } } }
+    CobroInexistente:
+      description: No existe el cobro (o es de otro suscriptor o de otro ambiente)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { error: { codigo: cobro_inexistente, mensaje: 'No existe ese cobro. Revisá el id (lo devolvió POST /api/v1/cobros) o buscalo en GET /api/v1/cobros.' } }
+    EstadoNoPermite:
+      description: El estado del cobro no permite la operación
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { error: { codigo: estado_no_permite_operacion, mensaje: 'No se puede cancelar un cobro en estado «aprobado». Se puede en: pendiente, autorizado.', pasarela: mercadopago } }
+    CobroIncierto:
+      description: La pasarela no respondió; no se sabe si hizo la operación. Repetí el pedido con la misma Idempotency-Key o consultá el cobro.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { error: { codigo: pasarela_tiempo_agotado, mensaje: 'Mercado Pago no respondió y no sabemos si creó el cobro. El cobro 3f0c9a52-… quedó marcado como incierto: consultalo con GET /api/v1/cobros/3f0c9a52-… o repetí el pedido con la misma Idempotency-Key (no uses una nueva).', pasarela: mercadopago, cobro: { id: 3f0c9a52-6b1e-5d2a-9c41-7e8b0a1d2c3f, estado: pendiente, incierto: true } } }
     SinDispositivos:
       description: La pasarela no permite administrar sucursales, cajas ni terminales
       content:
