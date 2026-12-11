@@ -55,7 +55,8 @@ async function guardar(pasarela, ambiente, entrada = {}, { origen = 'manual', cu
   if (extra.length) throw new ErrorApi(400, 'dato_invalido', `Campos desconocidos para ${a.nombre}: ${extra.join(', ')}. Los válidos son ${campos.filter((c) => !c.interno).map((c) => c.campo).join(', ')}.`, { campo: extra[0] });
   // carga manual sobre una cuenta conectada por OAuth: el token manual reemplaza la vinculación
   const nuevoOrigen = origen !== 'manual' ? origen : entrada.accessToken ? 'manual' : (fila && fila.origen) || 'manual';
-  if (nuevoOrigen === 'manual') { delete datos.refreshToken; delete datos.venceEn; }
+  // lo que entregó la conexión con un clic (tokens de renovación, datos de la cuenta) no vale para un token cargado a mano
+  if (nuevoOrigen === 'manual') { delete datos.refreshToken; delete datos.venceEn; for (const c of campos) if (c.deConexion) delete datos[c.campo]; }
   const v = a.validarCredenciales(datos);
   if (!v.valido) throw new ErrorApi(400, 'credenciales_incompletas', v.errores.map((e) => e.mensaje).join(' '), { campo: v.errores[0].campo, pasarela });
   const primerSecreto = campos.find((c) => c.secreto && datos[c.campo]);
@@ -148,22 +149,24 @@ function leerState(state) {
   if (!(d.exp > Date.now())) throw new ErrorApi(400, 'oauth_vencido', 'La solicitud de conexión venció (dura 15 minutos). Iniciá la conexión de nuevo.');
   return d;
 }
-function iniciarOAuth(pasarela, ambiente) {
+// La URL puede armarla la pasarela (Dev Connect de Mobbex la pide por API): por eso es asíncrona
+async function iniciarOAuth(pasarela, ambiente) {
   const a = registro.obtener(pasarela); ambienteValido(ambiente);
   if (!a.oauth || !a.capacidades().conexionConUnClic) throw new ErrorApi(422, 'operacion_no_soportada', `${a.nombre} no tiene conexión con un clic: cargá las credenciales a mano.`, { pasarela });
-  return { url: a.oauth.urlAutorizacion(firmarState({ s: tenant.suscriptorActual(), p: pasarela, a: ambiente })) };
+  return { url: await a.oauth.urlAutorizacion(firmarState({ s: tenant.suscriptorActual(), p: pasarela, a: ambiente })) };
 }
-// Regreso desde la pasarela: canjea el código y guarda las credenciales del suscriptor del state
-async function completarOAuth(pasarela, { code, state, error, error_description: desc } = {}) {
+// Regreso desde la pasarela. Mercado Pago devuelve ?code=…; Mobbex (Dev Connect) ?connectStatus=done: el adaptador recibe también la consulta completa.
+async function completarOAuth(pasarela, query = {}) {
+  const { code, state, error, error_description: desc } = query;
   if (error) throw new ErrorApi(400, 'oauth_cancelado', `La pasarela no autorizó la conexión${desc ? ` (${desc})` : ''}. Podés intentarlo de nuevo.`);
   const st = leerState(state);
   if (st.p !== pasarela) throw new ErrorApi(400, 'oauth_invalido', 'La solicitud de conexión no corresponde a esta pasarela. Iniciá la conexión de nuevo.');
-  const a = registro.obtener(pasarela), k = await a.oauth.canjearCodigo(code);
+  const a = registro.obtener(pasarela), k = await a.oauth.canjearCodigo(code, { query, state });
   return tenant.run(st.s, async () => {
     const datos = pick(k, a), previo = datosDe(await buscar(pasarela, st.a)) || {};
     if (previo.secretoWebhook && !datos.secretoWebhook) datos.secretoWebhook = previo.secretoWebhook;
     if (k.ambiente && k.ambiente !== st.a) console.warn(`OAuth ${pasarela}: la cuenta conectada es de ${k.ambiente} y se guardó en ${st.a} (suscriptor ${st.s})`);
-    const r = await guardar(pasarela, st.a, datos, { origen: 'oauth', cuenta: k.cuentaExterna ? { idCuenta: k.cuentaExterna } : null });
+    const r = await guardar(pasarela, st.a, datos, { origen: k.origen || 'oauth', cuenta: k.cuentaExterna ? { idCuenta: k.cuentaExterna, nombre: k.nombreCuenta || null } : null });
     try { await probar(pasarela, st.a); } catch { /* las credenciales ya quedaron guardadas; la prueba se puede repetir */ }
     return r;
   });

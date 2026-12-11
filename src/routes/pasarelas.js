@@ -29,7 +29,7 @@ r.put('/:pasarela/credenciales', soloAdmin, h(async (req, res) => {
 }));
 r.delete('/:pasarela/credenciales', soloAdmin, h(async (req, res) => res.json(await C.revocar(req.params.pasarela, ambiente(req)))));
 r.post('/:pasarela/prueba', h(async (req, res) => res.json(await C.probar(req.params.pasarela, ambiente(req)))));
-r.post('/:pasarela/oauth', soloAdmin, h(async (req, res) => res.json(C.iniciarOAuth(req.params.pasarela, ambiente(req)))));
+r.post('/:pasarela/oauth', soloAdmin, h(async (req, res) => res.json(await C.iniciarOAuth(req.params.pasarela, ambiente(req)))));
 
 // Sucursales, cajas y terminales de la cuenta del suscriptor en la pasarela (QR y Point). Consultar: cualquier credencial; crear o configurar: ADMIN del panel.
 const conDispositivos = (req) => {

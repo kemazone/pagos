@@ -30,7 +30,10 @@ const camposPublicos = (a) => (a.camposCredenciales ? a.camposCredenciales() : [
   .map((c) => ({ campo: c.campo, etiqueta: c.etiqueta || c.campo, obligatorio: !!c.obligatorio, secreto: !!c.secreto, ...(c.ayuda ? { ayuda: c.ayuda } : {}) }));
 
 // Pasarelas incluidas en esta versión. Se registran al cargar el módulo (los tests pueden limpiar y registrar dobles).
-function registrarIncluidas() { if (!adaptadores.has('mercadopago')) registrar(require('./mercadopago')()); }
+function registrarIncluidas() {
+  if (!adaptadores.has('mercadopago')) registrar(require('./mercadopago')());
+  if (!adaptadores.has('mobbex')) registrar(require('./mobbex')());
+}
 const limpiar = () => adaptadores.clear();
 
 module.exports = { registrar, obtener, listar, registrarIncluidas, limpiar, CONTRATO };
