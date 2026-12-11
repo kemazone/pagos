@@ -20,6 +20,10 @@ function v1({ limite = libre, intentos } = {}) {
   r.get('/estado', (req, res) => res.json({ servicio: 'orquestador-pagos', version, hora: new Date().toISOString() }));
   r.get('/openapi.yaml', (req, res) => res.type('application/yaml').send(fs.readFileSync(OPENAPI, 'utf8')));
   r.use('/sesiones', require('./sesiones').crear({ intentos }));
+  // Webhooks salientes (destinos y entregas del suscriptor): antes que los de las pasarelas, que son públicos
+  const salientes = require('./destinos');
+  r.use('/webhooks/destinos', autenticar(), limite, salientes.destinos);
+  r.use('/webhooks/entregas', autenticar(), limite, salientes.entregas);
   r.use('/webhooks', require('./webhooks').router); // de las pasarelas: el token de la URL identifica la credencial
   r.get('/pasarelas/:pasarela/oauth/regreso', require('./pasarelas').regresoOAuth); // vuelta del navegador desde la pasarela
   // Con credencial: desde acá todo corre en el contexto del suscriptor
@@ -32,6 +36,7 @@ function v1({ limite = libre, intentos } = {}) {
   }));
   r.use('/api-keys', autenticar({ soloPanel: true }), limite, require('./apikeys'));
   r.use('/pasarelas', autenticar(), limite, require('./pasarelas').router);
+  r.use('/cobros', autenticar(), limite, require('./cobros'));
   r.use(noEncontrado);
   return r;
 }

@@ -53,9 +53,62 @@ curl -X PUT 'http://localhost:3100/api/v1/pasarelas/mercadopago/credenciales?amb
 curl -X POST http://localhost:3100/api/v1/pasarelas/mercadopago/prueba -H "authorization: Bearer op_prueba_…"
 ```
 
-Los pasos que faltan del ejemplo de punta a punta (cobrar → recibir el webhook) se agregan con el servicio de cobros.
+```bash
+# 6. Registrar la URL de tu sistema que recibe los eventos (el secreto se muestra una sola vez)
+curl -X POST http://localhost:3100/api/v1/webhooks/destinos -H "authorization: Bearer op_prueba_…" -H 'content-type: application/json' \
+  -d '{"url":"https://tienda.example/pagos/webhook","eventos":["*"]}'
+
+# 7. Cobrar: link de pago (modo checkout). Idempotency-Key es obligatoria; si reintentás, usá la misma.
+curl -X POST http://localhost:3100/api/v1/cobros -H "authorization: Bearer op_prueba_…" -H 'content-type: application/json' \
+  -H "Idempotency-Key: $(uuidgen)" -d '{"pasarela":"mercadopago","importe":1500.50,"descripcion":"Pedido 1043","referencia":"PED-1043"}'
+#    -> { "id": "3f0c…", "estado": "pendiente", "urlPago": "https://www.mercadopago.com.ar/checkout/…", "version": 1, … }
+#    Otros modos: "modo":"token" con el token de tarjeta de Mercado Pago, "modo":"qr" con "qr":{"caja":"…"}, "modo":"point" con "point":{"terminal":"…"}
+
+# 8. Cuando el comprador paga, la pasarela avisa al orquestador, este consulta el estado y te envía el evento:
+#    POST https://tienda.example/pagos/webhook   Pagos-Evento-Id: 84   Pagos-Firma: t=1765461821,v1=5d2c…
+#    { "id": "84", "tipo": "cobro.aprobado", "creadoEn": "…", "cobro": { "id": "3f0c…", "estado": "aprobado", "version": 2, … } }
+
+# 9. Consultar, ver el historial, devolver
+curl http://localhost:3100/api/v1/cobros/3f0c… -H "authorization: Bearer op_prueba_…"
+curl http://localhost:3100/api/v1/cobros/3f0c…/eventos -H "authorization: Bearer op_prueba_…"
+curl -X POST http://localhost:3100/api/v1/cobros/3f0c…/reintegros -H "authorization: Bearer op_prueba_…" -H 'content-type: application/json' \
+  -H "Idempotency-Key: $(uuidgen)" -d '{"importe":300}'
+```
+
+### Verificar los webhooks que te enviamos
+Cada evento llega firmado con el secreto del destino. Verificá la firma sobre el cuerpo **tal como llegó**, descartá los de más de 5 minutos, los repetidos (`Pagos-Evento-Id`) y los más viejos que el último que procesaste (`cobro.version`): el orden de llegada no está garantizado. Respondé 2xx en menos de 10 segundos; si no, se reintenta a 1 min, 5 min, 15 min, 1 h, 3 h, 6 h, 12 h y 24 h.
+
+```js
+const crypto = require('crypto');
+function verificar(cuerpoCrudo, encabezado, secreto, toleranciaSeg = 300) {
+  const partes = Object.fromEntries(encabezado.split(',').map((p) => p.split('=')));
+  const t = Number(partes.t);
+  if (!t || Math.abs(Date.now() / 1000 - t) > toleranciaSeg) return false;
+  const esperada = crypto.createHmac('sha256', secreto).update(`${t}.${cuerpoCrudo}`).digest('hex');
+  return encabezado.split(',').filter((p) => p.startsWith('v1=')).some((p) => {
+    const v = Buffer.from(p.slice(3), 'hex'), e = Buffer.from(esperada, 'hex');
+    return v.length === e.length && crypto.timingSafeEqual(v, e);
+  });
+}
+```
+
+### Si la pasarela no responde
+Si la pasarela no contesta a tiempo, no sabemos si cobró. El cobro queda `"incierto": true` y recibís `504 pasarela_tiempo_agotado` con su id en `error.cobro`. **No generes una clave nueva**: repetí el pedido con la misma `Idempotency-Key` y el orquestador averigua qué pasó (busca por referencia y, si la pasarela no tiene nada, reintenta con la misma clave hacia la pasarela, que no duplica). También podés esperar: la conciliación lo resuelve sola y te llega el evento.
 
 ## Versiones
+
+### 0.4.0: servicio de cobros y webhooks
+El núcleo para cobrar por la API (docs/INTERFAZ-PASARELAS.md §7 a §12). Funciona con cualquier pasarela registrada: hoy Mercado Pago; Mobbex y Getnet entran sin tocar este servicio.
+- **`POST /cobros`** con link de pago, tarjeta tokenizada, QR y Point, con `Idempotency-Key` obligatoria. **`GET /cobros`** (filtros por estado, pasarela, referencia y fechas; cursor), **`GET /cobros/{id}`** (`?actualizar=1` consulta a la pasarela) y **`GET /cobros/{id}/eventos`**.
+- **Operaciones:** `POST /cobros/{id}/captura`, `/reintegros` (total o parcial, controla lo disponible) y `/cancelacion`, cada una con su Idempotency-Key. Se validan el estado y las capacidades de la pasarela antes de llamarla.
+- **Registro de eventos inalterable** (`eventos_cobro`): el estado de un cobro solo cambia con un evento, en la misma transacción y con control de versión. Una transición que no se esperaba se aplica igual (la pasarela manda) y queda marcada. Los datos de la pasarela se guardan saneados (sin tokens ni números de tarjeta).
+- **Idempotencia hacia la pasarela:** la clave que viaja se deriva de la del suscriptor (UUID v5), y el id del cobro también: un reintento después de un 504 encuentra el mismo cobro en lugar de crear otro (ver «Si la pasarela no responde»).
+- **Webhooks entrantes guardados** (`webhooks_entrantes`): se responde enseguida, un aviso idéntico no se procesa dos veces, el estado se confirma consultando a la pasarela (en un link de pago, el mejor intento) y si la consulta falla se reintenta a 1, 5, 15 y 60 minutos.
+- **Webhooks salientes** (`destinos_webhook`, `entregas_webhook`): `POST/GET/DELETE /webhooks/destinos`, `GET /webhooks/entregas` y `POST /webhooks/entregas/{id}/reenvio`. Firma HMAC-SHA256 con tiempo, reintentos durante poco más de 2 días. La entrega se encola en la misma transacción que el evento. Solo URL https públicas.
+- **Tareas en segundo plano** en el mismo proceso (`src/tareas.js`): avisos y entregas pendientes cada 5 segundos, conciliación cada 15 minutos (pendientes, autorizados e inciertos; aprobados de los últimos 30 días una vez por día). Un cobro incierto sin rastro en la pasarela después de 24 horas se da por cancelado. `TAREAS=0` las apaga.
+- Tablas nuevas, creadas por `sync()` al arrancar (no hay cambios sobre tablas existentes, así que no hace falta migración).
+- El formato único de error suma `cobro` (`{ id, estado, incierto }`) cuando la pasarela no respondió.
+- `docs/openapi.yaml` vuelve a ser YAML válido (había descripciones con «: » sin comillas).
 
 ### 0.3.0: panel web (ingreso, pasarelas y API keys)
 Primera parte del panel del suscriptor, para configurar sin usar curl. El alta de suscriptores sigue siendo de la plataforma (`npm run crear-suscriptor`); su pantalla viene después.

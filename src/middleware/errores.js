@@ -1,16 +1,17 @@
 // Formato único de error de la API (docs/GUIA-API.md, sección 3):
 //   { "error": { "codigo": "…", "mensaje": "…", "campo"?: "…", "pasarela"?: "…", "detallePasarela"?: { }, "opciones"?: [ ] } }
 // (opciones: valores entre los que hay que elegir, cuando el error lo pide; p. ej. los suscriptores de un usuario)
+// (cobro: { id, estado } cuando la pasarela no respondió y el cobro quedó incierto: se consulta con GET /cobros/{id})
 // - codigo: estable, en snake_case, para que el integrador lo programe
 // - mensaje: en español, dice QUÉ HACER, no solo qué pasó
 class ErrorApi extends Error {
   constructor(status, codigo, mensaje, extra = {}) {
     super(mensaje);
     this.status = status; this.codigo = codigo;
-    for (const k of ['campo', 'pasarela', 'detallePasarela', 'opciones']) if (extra[k] !== undefined) this[k] = extra[k];
+    for (const k of ['campo', 'pasarela', 'detallePasarela', 'opciones', 'cobro']) if (extra[k] !== undefined) this[k] = extra[k];
   }
 }
-const cuerpo = (e) => ({ error: { codigo: e.codigo, mensaje: e.message, ...(e.campo ? { campo: e.campo } : {}), ...(e.pasarela ? { pasarela: e.pasarela } : {}), ...(e.detallePasarela ? { detallePasarela: e.detallePasarela } : {}), ...(e.opciones ? { opciones: e.opciones } : {}) } });
+const cuerpo = (e) => ({ error: { codigo: e.codigo, mensaje: e.message, ...(e.campo ? { campo: e.campo } : {}), ...(e.pasarela ? { pasarela: e.pasarela } : {}), ...(e.detallePasarela ? { detallePasarela: e.detallePasarela } : {}), ...(e.opciones ? { opciones: e.opciones } : {}), ...(e.cobro ? { cobro: e.cobro } : {}) } });
 
 // Envuelve un manejador async para que sus errores lleguen al manejador de errores (Express 4 no lo hace solo)
 const asincrono = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);

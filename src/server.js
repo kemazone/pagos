@@ -25,6 +25,7 @@ async function iniciar() {
     console.log(Log.descripcion());
     console.log('Base:', require('./config/ambiente')().baseDatos.descripcion);
   });
+  if (process.env.TAREAS !== '0') require('./tareas').crear().iniciar(); // webhooks entrantes y salientes, conciliación
 }
 
 iniciar().catch((e) => { console.error('Error al iniciar:', e.message || e); Log.cerrar(); process.exit(1); });
