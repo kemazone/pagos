@@ -454,7 +454,7 @@ paths:
     post:
       tags: [Pasarelas]
       summary: Conectar la cuenta con un clic (OAuth)
-      description: Solo desde el panel, con rol ADMIN. Devuelve la URL de la pasarela a la que hay que enviar al usuario; al autorizar, la pasarela vuelve a /pasarelas/{pasarela}/oauth/regreso y las credenciales quedan guardadas. La solicitud vence a los 15 minutos.
+      description: Solo desde el panel, con rol ADMIN. Devuelve la URL de la pasarela a la que hay que enviar al usuario; en Mercado Pago es OAuth y en Mobbex es Dev Connect; al autorizar, la pasarela vuelve a /pasarelas/{pasarela}/oauth/regreso y las credenciales quedan guardadas. La solicitud vence a los 15 minutos.
       parameters:
         - { $ref: '#/components/parameters/ambiente' }
         - { $ref: '#/components/parameters/pasarela' }
@@ -476,7 +476,7 @@ paths:
     get:
       tags: [Pasarelas]
       summary: Regreso desde la pasarela (lo usa el navegador)
-      description: Público. Canjea el código y guarda las credenciales del suscriptor que inició la conexión. Con URL_PANEL configurada redirige al panel con `#oauth=ok` o `#oauth=error:<mensaje>`; si no, muestra una página simple.
+      description: Público. Canjea el código (Mercado Pago: `code`; Mobbex: `connectStatus=done`) y guarda las credenciales del suscriptor que inició la conexión. Con URL_PANEL configurada redirige al panel con `#oauth=ok` o `#oauth=error:<mensaje>`; si no, muestra una página simple.
       security: []
       parameters:
         - { $ref: '#/components/parameters/pasarela' }

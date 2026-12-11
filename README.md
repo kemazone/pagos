@@ -23,7 +23,7 @@ Toma el stack, la arquitectura, la forma de trabajo y la guía de interfaz del p
 
 ## Panel web
 Con el servidor andando, el panel está en `http://localhost:3100/panel/` (la raíz `/` lleva ahí). Se entra con el usuario creado con `npm run crear-suscriptor`. Por ahora tiene:
-- **Pasarelas:** estado de cada una por ambiente, conexión con un clic (Mercado Pago) o carga de credenciales a mano, prueba de la conexión, URL de notificaciones para copiar, desconexión, y sucursales, cajas y terminales (QR y Point).
+- **Pasarelas:** estado de cada una por ambiente, conexión con un clic (Mercado Pago y Mobbex) o carga de credenciales a mano, prueba de la conexión, URL de notificaciones para copiar, desconexión, y sucursales, cajas y terminales (QR y Point).
 - **API keys:** crear (la clave se muestra una sola vez), listar y revocar.
 - Selector de ambiente (prueba / producción) y de suscripción, si el usuario opera en varias.
 
@@ -56,6 +56,17 @@ curl -X POST http://localhost:3100/api/v1/pasarelas/mercadopago/prueba -H "autho
 Los pasos que faltan del ejemplo de punta a punta (cobrar → recibir el webhook) se agregan con el servicio de cobros.
 
 ## Versiones
+
+### 0.4.0: adaptador de Mobbex
+Segunda pasarela, con el mismo contrato que Mercado Pago (`docs/INTERFAZ-PASARELAS.md`). Aparece sola en `GET /pasarelas` y en el panel.
+- **Conexión con un clic (Dev Connect):** «Conectar con Mobbex» en el panel pide la conexión a Mobbex, el comercio la aprueba en su cuenta y se guardan su access token (cifrado), su CUIT y su nombre. Hace falta registrar la aplicación del orquestador en Mobbex y configurar `MOBBEX_API_KEY` y `MOBBEX_CONNECT_REDIRECT_URI`. Sin eso, o si el suscriptor usa su propia aplicación, se carga el access token (y la API key propia) a mano.
+- **Medios:** link de pago (checkout alojado, también embebible), QR dinámico interoperable (vence a los 10 minutos) y cobro en terminal (POS en modo esclavo; el id de la terminal se carga a mano porque Mobbex no permite listarlas). No hay tarjeta tokenizada: la tokenización de Mobbex recibe la tarjeta en nuestro servidor y exige PCI.
+- **Dos pasos** (solo crédito): autorizar con el checkout o la terminal y capturar total o parcial dentro de los 15 días corridos.
+- **Reintegros:** total (el mismo día es una anulación, 601) y parcial desde el día siguiente; el adaptador rechaza antes de llamar los parciales del mismo día y los pagos que Mobbex no reintegra por API (QR interoperable, efectivo, Debin, Pix, Binance).
+- **Sin clave de idempotencia en Mobbex:** la `reference` de cada operación es el id del cobro, y Mobbex no admite dos operaciones pagadas con la misma.
+- **Webhooks sin firma:** la URL lleva el token secreto de la credencial y el aviso solo dispara la consulta de la operación. La entrada de webhooks acepta también cuerpos de formulario.
+- `POST /pasarelas/{pasarela}/oauth` sirve para las dos pasarelas (la URL de Mobbex se pide por API, por eso ahora es asíncrona). Un token cargado a mano borra los datos de la conexión anterior.
+- A confirmar en el ambiente de prueba de Mobbex: la forma de la respuesta del QR dinámico, que Mobbex conserve el `state` en la dirección de regreso de Dev Connect y cómo informa el importe de un reintegro parcial.
 
 ### 0.3.0: panel web (ingreso, pasarelas y API keys)
 Primera parte del panel del suscriptor, para configurar sin usar curl. El alta de suscriptores sigue siendo de la plataforma (`npm run crear-suscriptor`); su pantalla viene después.
