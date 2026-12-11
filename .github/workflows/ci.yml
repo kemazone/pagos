@@ -1,0 +1,29 @@
+# Integración continua (mismo circuito que gestión de bienes, ver docs/ARQUITECTURA.md sección 10)
+# - Cada push (cualquier rama) y cada PR: corre los tests en GitHub, con Node 22 y la base simulada (sin servidor de base de datos).
+# - Pendiente: despliegue a QA y «Deploy a producción» en KEMASRV y en el servidor nuevo, cuando estén definidos los destinos y runners.
+name: CI
+
+on:
+  push:
+    branches: ['**']
+    tags-ignore: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Instalar dependencias
+        run: npm ci --no-audit --no-fund
+      - name: Tests
+        run: npm test

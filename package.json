@@ -1,0 +1,25 @@
+{
+  "name": "orquestador-pagos",
+  "version": "0.2.1",
+  "description": "API REST para operar con varias pasarelas de pago de forma unificada, con las credenciales de cada suscriptor",
+  "main": "src/server.js",
+  "private": true,
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "test": "node test/ejecutar.js",
+    "migrar": "node src/migrar.js",
+    "crear-suscriptor": "node src/crear-suscriptor.js"
+  },
+  "dependencies": {
+    "bcryptjs": "^2.4.3",
+    "dotenv": "^16.4.5",
+    "express": "^4.19.2",
+    "jsonwebtoken": "^9.0.2",
+    "sequelize": "^6.37.3",
+    "tedious": "^18.2.0"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

@@ -15,7 +15,7 @@ Servicio donde cada **suscriptor** carga sus credenciales de una o varias pasare
 | Tests | Runner propio (`test/ejecutar.js`), un `*.test.js` por proceso, base simulada en memoria | `npm test`, `npm test -- <nombre>`. |
 | Log | Copia de la consola a `logs/app-AAAA-MM-DD.log` | Mismas variables `LOG_*`. Nunca se registran secretos ni datos personales completos. |
 
-## 2. Estructura de carpetas (propuesta)
+## 2. Estructura de carpetas
 
 ```
 src/
@@ -26,7 +26,8 @@ src/
   middleware/          auth (JWT del panel / API key), permisos, idempotencia
   entities/ models/    definición de tablas
   repositories/        acceso a datos genérico
-  routes/              /api/v1/...
+  routes/              /api/v1/... (index.js arma el router de la versión)
+  app.js               arma la app Express (la usan server.js y los tests)
   pasarelas/           un adaptador por pasarela + interfaz común
     interfaz.js
     mercadopago/       primero: se toma de gestion-app/src/mercadopago
@@ -50,7 +51,7 @@ Se reutiliza `src/tenant.js` de gestión de bienes, con **suscriptor** en lugar 
 | Quién | Cómo |
 |---|---|
 | Personas en el panel | Usuario y clave → JWT con el suscriptor activo (igual que gestión de bienes). Roles y permisos por pantalla y por entidad. |
-| Sistemas del suscriptor (integraciones) | **API key** por suscriptor y ambiente (prueba / producción), en el encabezado `Authorization: Bearer <clave>`. Se guarda solo el hash; se muestra completa una única vez al crearla; se puede revocar y rotar. |
+| Sistemas del suscriptor (integraciones) | **API key** por suscriptor y ambiente (prueba / producción), en el encabezado `Authorization: Bearer <clave>`. Formato `op_prueba_…` / `op_produccion_…`. Se guarda solo el hash; se muestra completa una única vez al crearla; se revoca sin borrarla (rotar = crear otra y revocar la vieja). Solo un usuario ADMIN la administra desde el panel. |
 
 ## 5. Pasarelas: un adaptador por pasarela
 
@@ -104,7 +105,7 @@ Igual que gestión de bienes: al iniciar se crean las tablas faltantes y se apli
 Se propone el mismo circuito de gestión de bienes (`docs/CI-CD.md` de ese repo): tests en cada push y PR; push a `main` con tests OK → QA y tag de versión; «Deploy a producción» manual por versión con tag, con respaldo de la base antes y vuelta atrás automática si falla.
 **Despliegues (decisión del 10/12):** dos instalaciones.
 - **KEMASRV**: el servidor actual de gestión de bienes (Windows, runner self-hosted, servicio con NSSM, `D:\DEPLOY`). Se reutilizan los scripts de despliegue de ese repo.
-- **Servidor nuevo** (en preparación): pendiente confirmar sistema operativo y si tendrá su propio runner. El flujo de «Deploy a producción» elige el destino, igual que hoy elige entre ambientes en gestión de bienes.
+- **Servidor nuevo** (en preparación): también Windows. Se prepara igual que KEMASRV (`preparar-servidor.ps1` de gestión de bienes: NSSM, carpetas, permisos y su propio runner self-hosted, con una etiqueta distinta para elegirlo). El flujo de «Deploy a producción» elige el destino, igual que hoy elige entre ambientes en gestión de bienes.
 - Cada instalación tiene su propio `.env`, su propia base y su propia `CLAVE_CIFRADO`.
 
 ## 11. Preguntas abiertas

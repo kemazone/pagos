@@ -1,0 +1,564 @@
+openapi: 3.0.3
+info:
+  title: Orquestador de pagos
+  version: 0.2.1
+  description: |
+    API unificada para operar con varias pasarelas de pago (Mercado Pago, Mobbex, Getnet) usando las credenciales de cada suscriptor.
+    Normas de diseño: docs/GUIA-API.md. Todos los errores siguen el formato único `Error`.
+
+    **Autenticación:** `Authorization: Bearer <credencial>`, donde la credencial es
+    - una **API key** del suscriptor (`op_prueba_…` u `op_produccion_…`) para integraciones, o
+    - el **token de sesión** del panel (JWT) que devuelve `POST /sesiones`.
+servers:
+  - url: /api/v1
+tags:
+  - name: Servicio
+  - name: Sesiones
+  - name: API keys
+  - name: Pasarelas
+  - name: Webhooks
+security:
+  - bearer: []
+paths:
+  /estado:
+    get:
+      tags: [Servicio]
+      summary: Estado del servicio
+      security: []
+      responses:
+        '200':
+          description: El servicio responde
+          content:
+            application/json:
+              example: { servicio: orquestador-pagos, version: 0.1.0, hora: '2026-12-10T21:30:00.000Z' }
+  /openapi.yaml:
+    get:
+      tags: [Servicio]
+      summary: Esta descripción OpenAPI
+      security: []
+      responses:
+        '200':
+          description: Documento OpenAPI en YAML
+  /sesiones:
+    post:
+      tags: [Sesiones]
+      summary: Iniciar sesión en el panel
+      description: Devuelve un token (JWT) para operar en un suscriptor. Si el usuario pertenece a varios y no se indica `suscriptorId`, responde 409 con las opciones.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [usuario, clave]
+              properties:
+                usuario: { type: string }
+                clave: { type: string, format: password }
+                suscriptorId: { type: integer }
+            example: { usuario: admin@comercio, clave: '••••••••••' }
+      responses:
+        '201':
+          description: Sesión iniciada
+          content:
+            application/json:
+              example:
+                token: eyJhbGciOiJIUzI1NiIs…
+                suscriptor: { id: 1, nombre: Comercio SA, rol: ADMIN }
+                suscriptores: [{ id: 1, nombre: Comercio SA, rol: ADMIN }]
+                usuario: { id: 1, usuario: admin@comercio, nombre: admin@comercio }
+        '400': { $ref: '#/components/responses/DatoInvalido' }
+        '401':
+          description: Usuario o clave incorrectos
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { codigo: usuario_o_clave_incorrectos, mensaje: Usuario o clave incorrectos. Revisalos y reintentá. } }
+        '409':
+          description: Hay que elegir el suscriptor
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { codigo: elegir_suscriptor, mensaje: 'Tu usuario opera en varios suscriptores: repetí el pedido indicando «suscriptorId» (uno de «opciones»).', campo: suscriptorId, opciones: [{ id: 1, nombre: Comercio SA, rol: ADMIN }, { id: 2, nombre: Otro SRL, rol: OPERADOR }] } }
+  /yo:
+    get:
+      tags: [Sesiones]
+      summary: Quién soy con esta credencial
+      description: Útil para probar una API key recién creada.
+      responses:
+        '200':
+          description: Suscriptor y tipo de credencial
+          content:
+            application/json:
+              examples:
+                apiKey: { value: { tipo: apikey, suscriptor: { id: 1, nombre: Comercio SA }, ambiente: prueba } }
+                panel: { value: { tipo: usuario, suscriptor: { id: 1, nombre: Comercio SA }, usuarioId: 1, rol: ADMIN } }
+        '401': { $ref: '#/components/responses/SinCredencial' }
+        '403': { $ref: '#/components/responses/SuscriptorDeshabilitado' }
+        '429': { $ref: '#/components/responses/DemasiadosPedidos' }
+  /api-keys:
+    get:
+      tags: [API keys]
+      summary: Listar las API keys del suscriptor
+      description: Solo con sesión del panel. Nunca devuelve la clave completa, solo su prefijo.
+      parameters:
+        - { $ref: '#/components/parameters/limite' }
+        - { $ref: '#/components/parameters/cursor' }
+        - { name: ambiente, in: query, schema: { type: string, enum: [prueba, produccion] } }
+      responses:
+        '200':
+          description: Una página de API keys
+          content:
+            application/json:
+              example: { datos: [{ id: 3, nombre: Tienda web, ambiente: prueba, prefijo: op_prueba_3fA9xQ, activa: true, revocadaEn: null, ultimoUso: null, creadaEn: '2026-12-10T21:30:00.000Z' }], siguiente: null }
+        '400': { $ref: '#/components/responses/DatoInvalido' }
+        '401': { $ref: '#/components/responses/SinCredencial' }
+        '403': { $ref: '#/components/responses/SoloPanel' }
+    post:
+      tags: [API keys]
+      summary: Crear una API key
+      description: Solo un usuario con rol ADMIN, desde el panel. La clave completa se devuelve **una única vez**, en esta respuesta.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [nombre, ambiente]
+              properties:
+                nombre: { type: string, maxLength: 100 }
+                ambiente: { type: string, enum: [prueba, produccion] }
+            example: { nombre: Tienda web, ambiente: prueba }
+      responses:
+        '201':
+          description: API key creada
+          content:
+            application/json:
+              example: { id: 3, nombre: Tienda web, ambiente: prueba, prefijo: op_prueba_3fA9xQ, activa: true, revocadaEn: null, ultimoUso: null, creadaEn: '2026-12-10T21:30:00.000Z', clave: op_prueba_3fA9xQ…, aviso: 'Guardá la clave ahora: no se vuelve a mostrar.' }
+        '400':
+          description: Dato inválido
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { codigo: ambiente_invalido, mensaje: «ambiente» debe ser prueba o produccion., campo: ambiente } }
+        '401': { $ref: '#/components/responses/SinCredencial' }
+        '403': { $ref: '#/components/responses/SoloPanel' }
+  /api-keys/{id}/revocar:
+    post:
+      tags: [API keys]
+      summary: Revocar una API key
+      description: No se borra; queda en el listado como inactiva y deja de autenticar en el acto.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        '200':
+          description: API key revocada
+          content:
+            application/json:
+              example: { id: 3, nombre: Tienda web, ambiente: prueba, prefijo: op_prueba_3fA9xQ, activa: false, revocadaEn: '2026-12-10T22:00:00.000Z', ultimoUso: null, creadaEn: '2026-12-10T21:30:00.000Z' }
+        '401': { $ref: '#/components/responses/SinCredencial' }
+        '403': { $ref: '#/components/responses/SoloPanel' }
+        '404':
+          description: No existe (o es de otro suscriptor)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { codigo: api_key_inexistente, mensaje: No existe esa API key. Revisá el id en GET /api/v1/api-keys. } }
+  /pasarelas:
+    get:
+      tags: [Pasarelas]
+      summary: Pasarelas disponibles, sus capacidades y las credenciales cargadas
+      description: Las capacidades dicen de antemano qué operaciones admite cada pasarela (docs/INTERFAZ-PASARELAS.md §3.2). Las credenciales vienen siempre enmascaradas.
+      responses:
+        '200':
+          description: Pasarelas habilitadas en esta instalación
+          content:
+            application/json:
+              example: { datos: [{ id: mercadopago, nombre: Mercado Pago, capacidades: { modos: [checkout, token, qr, point], dispositivos: { qr: true, point: true, gestion: true }, captura: { diferida: true, parcial: true, venceEnDias: 7 }, reintegro: { total: true, parcial: true, multiplesParciales: true, mismoDiaParcial: true }, cancelacion: true, monedas: [ARS], requierePagador: [], webhookFirmado: true, conexionConUnClic: true }, credenciales: [] }] }
+        '401': { $ref: '#/components/responses/SinCredencial' }
+  /pasarelas/{pasarela}/credenciales:
+    get:
+      tags: [Pasarelas]
+      summary: Ver las credenciales de una pasarela (enmascaradas)
+      description: Con una API key, si no se indica el ambiente se toma el de la clave.
+      parameters:
+        - { $ref: '#/components/parameters/ambiente' }
+        - { $ref: '#/components/parameters/pasarela' }
+      responses:
+        '200':
+          description: Credenciales enmascaradas y la URL de webhook a configurar en la pasarela
+          content:
+            application/json:
+              example: { pasarela: mercadopago, ambiente: prueba, estado: activa, origen: manual, pista: APP_USR-…a1b2, campos: { accessToken: APP_USR-…a1b2, publicKey: APP_USR-6f1c…, secretoWebhook: …23 }, cuenta: { idCuenta: '77', nombre: TESTUSER77 }, urlWebhook: 'https://pagos.ejemplo.com/api/v1/webhooks/mercadopago/Zk3…', ultimaPruebaEn: '2026-12-10T21:30:00.000Z', ultimoError: null, actualizadaEn: '2026-12-10T21:29:00.000Z' }
+        '400': { $ref: '#/components/responses/AmbienteOPasarelaInvalida' }
+        '401': { $ref: '#/components/responses/SinCredencial' }
+        '404': { $ref: '#/components/responses/CredencialesInexistentes' }
+    put:
+      tags: [Pasarelas]
+      summary: Cargar o reemplazar las credenciales
+      description: |
+        Solo desde el panel, con rol ADMIN. Se guardan cifradas (AES-256-GCM) y se devuelven enmascaradas; ningún endpoint devuelve un secreto completo.
+        Un secreto vacío o ausente conserva el guardado. Mercado Pago: `accessToken` (obligatorio), `publicKey`, `secretoWebhook` (clave secreta de webhooks de Tus integraciones, para validar la firma de los avisos).
+        Nunca se aceptan datos de tarjeta.
+      parameters:
+        - { $ref: '#/components/parameters/ambiente' }
+        - { $ref: '#/components/parameters/pasarela' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            example: { accessToken: APP_USR-1234567890123456-121010-abcdef…-a1b2, publicKey: APP_USR-6f1c…, secretoWebhook: 8e1a… }
+      responses:
+        '200':
+          description: Credenciales reemplazadas
+          content:
+            application/json:
+              example: { pasarela: mercadopago, ambiente: prueba, estado: activa, origen: manual, pista: APP_USR-…a1b2, campos: { accessToken: APP_USR-…a1b2, publicKey: APP_USR-6f1c…, secretoWebhook: …23 }, cuenta: { idCuenta: '77', nombre: TESTUSER77 }, urlWebhook: 'https://pagos.ejemplo.com/api/v1/webhooks/mercadopago/Zk3…', ultimaPruebaEn: '2026-12-10T21:30:00.000Z', ultimoError: null, actualizadaEn: '2026-12-10T21:29:00.000Z' }
+        '201':
+          description: Credenciales cargadas por primera vez
+          content:
+            application/json:
+              example: { pasarela: mercadopago, ambiente: prueba, estado: activa, origen: manual, pista: APP_USR-…a1b2, campos: { accessToken: APP_USR-…a1b2, publicKey: APP_USR-6f1c…, secretoWebhook: …23 }, cuenta: { idCuenta: '77', nombre: TESTUSER77 }, urlWebhook: 'https://pagos.ejemplo.com/api/v1/webhooks/mercadopago/Zk3…', ultimaPruebaEn: '2026-12-10T21:30:00.000Z', ultimoError: null, actualizadaEn: '2026-12-10T21:29:00.000Z' }
+        '400':
+          description: Faltan datos o tienen un formato que la pasarela no acepta
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { codigo: credenciales_incompletas, mensaje: El Access Token no tiene el formato de Mercado Pago (empieza con APP_USR- o TEST-)., campo: accessToken, pasarela: mercadopago } }
+        '401': { $ref: '#/components/responses/SinCredencial' }
+        '403': { $ref: '#/components/responses/SoloPanel' }
+    delete:
+      tags: [Pasarelas]
+      summary: Revocar las credenciales
+      description: Solo desde el panel, con rol ADMIN. Borra los datos cifrados y la URL de webhook deja de servir. Se pueden volver a cargar (con una URL nueva).
+      parameters:
+        - { $ref: '#/components/parameters/ambiente' }
+        - { $ref: '#/components/parameters/pasarela' }
+      responses:
+        '200':
+          description: Revocadas
+          content:
+            application/json:
+              example: { pasarela: mercadopago, ambiente: prueba, estado: revocada }
+        '401': { $ref: '#/components/responses/SinCredencial' }
+        '403': { $ref: '#/components/responses/SoloPanel' }
+        '404': { $ref: '#/components/responses/CredencialesInexistentes' }
+  /pasarelas/{pasarela}/prueba:
+    post:
+      tags: [Pasarelas]
+      summary: Probar las credenciales contra la pasarela
+      description: Guarda la cuenta de la pasarela, la hora y el resultado. Si la pasarela rechaza las credenciales, quedan marcadas `invalida` hasta que se vuelvan a cargar.
+      parameters:
+        - { $ref: '#/components/parameters/ambiente' }
+        - { $ref: '#/components/parameters/pasarela' }
+      responses:
+        '200':
+          description: La pasarela aceptó las credenciales
+          content:
+            application/json:
+              example: { ok: true, cuenta: { idCuenta: '77', nombre: TESTUSER77 }, detalle: { pais: MLA, pareceDePrueba: true }, credencial: { pasarela: mercadopago, ambiente: prueba, estado: activa, origen: manual, pista: APP_USR-…a1b2, campos: { accessToken: APP_USR-…a1b2, publicKey: APP_USR-6f1c…, secretoWebhook: …23 }, cuenta: { idCuenta: '77', nombre: TESTUSER77 }, urlWebhook: 'https://pagos.ejemplo.com/api/v1/webhooks/mercadopago/Zk3…', ultimaPruebaEn: '2026-12-10T21:30:00.000Z', ultimoError: null, actualizadaEn: '2026-12-10T21:29:00.000Z' } }
+        '401': { $ref: '#/components/responses/SinCredencial' }
+        '404': { $ref: '#/components/responses/CredencialesInexistentes' }
+        '422':
+          description: La pasarela rechazó las credenciales
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { codigo: credenciales_invalidas, mensaje: Mercado Pago rechazó el Access Token. Volvé a cargarlo o reconectá la cuenta en Pasarelas > Mercado Pago., campo: accessToken, pasarela: mercadopago, detallePasarela: { http: 401, message: invalid access token } } }
+        '502': { $ref: '#/components/responses/PasarelaNoDisponible' }
+  /pasarelas/{pasarela}/sucursales:
+    get:
+      tags: [Pasarelas]
+      summary: Sucursales de la cuenta en la pasarela
+      description: Las cajas de QR y las terminales Point pertenecen a una sucursal.
+      parameters:
+        - { $ref: '#/components/parameters/ambiente' }
+        - { $ref: '#/components/parameters/pasarela' }
+      responses:
+        '200':
+          description: Listado
+          content:
+            application/json:
+              example: { datos: [{ id: '5', nombre: Centro, sucursal: SUC1, direccion: Mitre 100, Salta }] }
+        '401': { $ref: '#/components/responses/SinCredencial' }
+        '404': { $ref: '#/components/responses/CredencialesInexistentes' }
+        '422': { $ref: '#/components/responses/SinDispositivos' }
+    post:
+      tags: [Pasarelas]
+      summary: Crear una sucursal en la pasarela
+      description: Solo desde el panel, con rol ADMIN.
+      parameters:
+        - { $ref: '#/components/parameters/ambiente' }
+        - { $ref: '#/components/parameters/pasarela' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            example: { nombre: Centro, sucursal: SUC1, calle: Mitre, numero: 100, ciudad: Salta, provincia: Salta, latitud: -24.78, longitud: -65.41 }
+      responses:
+        '201':
+          description: Creada en la pasarela
+          content:
+            application/json:
+              example: { id: '5', nombre: Centro, sucursal: SUC1 }
+        '400':
+          description: Faltan datos
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { codigo: dato_invalido, mensaje: 'Falta «calle» para crear la sucursal en Mercado Pago (pide la dirección completa con latitud y longitud).', campo: calle, pasarela: mercadopago } }
+        '401': { $ref: '#/components/responses/SinCredencial' }
+        '403': { $ref: '#/components/responses/SoloPanel' }
+  /pasarelas/{pasarela}/cajas:
+    get:
+      tags: [Pasarelas]
+      summary: Cajas de la cuenta (para cobrar con QR)
+      description: `caja` es lo que se indica en `qr.caja` al cobrar con QR; `qrImagen` es el QR fijo de la caja (para QR estático).
+      parameters:
+        - { $ref: '#/components/parameters/ambiente' }
+        - { $ref: '#/components/parameters/pasarela' }
+      responses:
+        '200':
+          description: Listado
+          content:
+            application/json:
+              example: { datos: [{ id: '10', nombre: Caja 1, caja: CAJA1, sucursalId: '5', sucursal: SUC1, qrImagen: 'https://www.mercadopago.com/instore/merchant/qr/10/….png' }] }
+        '401': { $ref: '#/components/responses/SinCredencial' }
+        '404': { $ref: '#/components/responses/CredencialesInexistentes' }
+        '422': { $ref: '#/components/responses/SinDispositivos' }
+    post:
+      tags: [Pasarelas]
+      summary: Crear una caja
+      description: Solo desde el panel, con rol ADMIN.
+      parameters:
+        - { $ref: '#/components/parameters/ambiente' }
+        - { $ref: '#/components/parameters/pasarela' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            example: { nombre: Caja 1, caja: CAJA1, sucursalId: '5' }
+      responses:
+        '201':
+          description: Creada en la pasarela
+          content:
+            application/json:
+              example: { id: '10', nombre: Caja 1, caja: CAJA1, sucursalId: '5', sucursal: null, qrImagen: null }
+        '400':
+          description: Faltan datos
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { codigo: dato_invalido, mensaje: 'La caja (external_id) admite solo letras y números, hasta 40.', campo: caja, pasarela: mercadopago } }
+        '401': { $ref: '#/components/responses/SinCredencial' }
+        '403': { $ref: '#/components/responses/SoloPanel' }
+  /pasarelas/{pasarela}/terminales:
+    get:
+      tags: [Pasarelas]
+      summary: Terminales Point de la cuenta
+      description: `id` es lo que se indica en `point.terminal` al cobrar con Point. Para recibir cobros, la terminal tiene que estar en modo `pdv`.
+      parameters:
+        - { $ref: '#/components/parameters/ambiente' }
+        - { $ref: '#/components/parameters/pasarela' }
+      responses:
+        '200':
+          description: Listado
+          content:
+            application/json:
+              example: { datos: [{ id: PAX_A910__SMARTPOS1234, cajaId: '10', sucursalId: '5', caja: CAJA1, modo: autonomo }] }
+        '401': { $ref: '#/components/responses/SinCredencial' }
+        '404': { $ref: '#/components/responses/CredencialesInexistentes' }
+        '422': { $ref: '#/components/responses/SinDispositivos' }
+  /pasarelas/{pasarela}/terminales/{id}:
+    put:
+      tags: [Pasarelas]
+      summary: Configurar una terminal Point
+      description: Solo desde el panel, con rol ADMIN. `pdv` recibe los cobros del orquestador; `autonomo` cobra sola, sin órdenes.
+      parameters:
+        - { $ref: '#/components/parameters/ambiente' }
+        - { $ref: '#/components/parameters/pasarela' }
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            example: { modo: pdv }
+      responses:
+        '200':
+          description: Terminal configurada
+          content:
+            application/json:
+              example: { id: PAX_A910__SMARTPOS1234, modo: pdv }
+        '400':
+          description: Modo inválido
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { codigo: dato_invalido, mensaje: El modo de la terminal es pdv (recibe cobros del sistema) o autonomo., campo: modo, pasarela: mercadopago } }
+        '401': { $ref: '#/components/responses/SinCredencial' }
+        '403': { $ref: '#/components/responses/SoloPanel' }
+  /pasarelas/{pasarela}/oauth:
+    post:
+      tags: [Pasarelas]
+      summary: Conectar la cuenta con un clic (OAuth)
+      description: Solo desde el panel, con rol ADMIN. Devuelve la URL de la pasarela a la que hay que enviar al usuario; al autorizar, la pasarela vuelve a /pasarelas/{pasarela}/oauth/regreso y las credenciales quedan guardadas. La solicitud vence a los 15 minutos.
+      parameters:
+        - { $ref: '#/components/parameters/ambiente' }
+        - { $ref: '#/components/parameters/pasarela' }
+      responses:
+        '200':
+          description: URL de autorización
+          content:
+            application/json:
+              example: { url: 'https://auth.mercadopago.com/authorization?client_id=…&response_type=code&platform_id=mp&state=…&redirect_uri=…' }
+        '401': { $ref: '#/components/responses/SinCredencial' }
+        '403': { $ref: '#/components/responses/SoloPanel' }
+        '422':
+          description: La pasarela no tiene conexión con un clic o no está configurada en esta instalación
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { codigo: operacion_no_soportada, mensaje: 'La conexión con un clic no está configurada en esta instalación: cargá el Access Token a mano o pedí al administrador que configure MP_CLIENT_ID, MP_CLIENT_SECRET y MP_OAUTH_REDIRECT_URI.', pasarela: mercadopago } }
+  /pasarelas/{pasarela}/oauth/regreso:
+    get:
+      tags: [Pasarelas]
+      summary: Regreso desde la pasarela (lo usa el navegador)
+      description: Público. Canjea el código y guarda las credenciales del suscriptor que inició la conexión. Con URL_PANEL configurada redirige al panel con `#oauth=ok` o `#oauth=error:<mensaje>`; si no, muestra una página simple.
+      security: []
+      parameters:
+        - { $ref: '#/components/parameters/pasarela' }
+        - { name: code, in: query, schema: { type: string } }
+        - { name: state, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: Cuenta conectada
+          content:
+            text/html:
+              example: '<p role="status">La cuenta quedó conectada. Ya podés cerrar esta pestaña.</p>'
+        '303':
+          description: Vuelve al panel
+        '400':
+          description: No se pudo conectar (solicitud vencida, alterada o cancelada)
+          content:
+            text/html:
+              example: '<p role="status">No se pudo conectar la cuenta: La solicitud de conexión venció (dura 15 minutos). Iniciá la conexión de nuevo.</p>'
+  /webhooks/{pasarela}/{token}:
+    post:
+      tags: [Webhooks]
+      summary: Avisos de las pasarelas (la URL que se configura en la pasarela)
+      description: |
+        Público. El token identifica la credencial (suscriptor, pasarela y ambiente): se obtiene en `urlWebhook` de las credenciales.
+        Se valida la firma de la pasarela (Mercado Pago, `x-signature` con la clave secreta de webhooks) y se responde enseguida; el estado del cobro se confirma siempre consultando a la pasarela, nunca se toma del aviso.
+      security: []
+      parameters:
+        - { $ref: '#/components/parameters/pasarela' }
+        - { name: token, in: path, required: true, schema: { type: string } }
+      requestBody:
+        content:
+          application/json:
+            example: { id: 12345, type: payment, action: payment.updated, data: { id: '1234567890' } }
+      responses:
+        '200':
+          description: Aviso recibido
+          content:
+            application/json:
+              example: { recibido: true }
+        '401':
+          description: La firma no es válida
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { codigo: firma_invalida, mensaje: La firma del aviso no es válida. Revisá la clave secreta de webhooks cargada en las credenciales. } }
+        '404':
+          description: Token inexistente o revocado
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { codigo: webhook_inexistente, mensaje: URL de notificaciones inexistente. Copiá la URL de Pasarelas > credenciales. } }
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      description: API key del suscriptor (op_…) o token de sesión del panel
+  parameters:
+    limite: { name: limite, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
+    ambiente: { name: ambiente, in: query, description: 'prueba o produccion. Con una API key, si falta, se usa el de la clave', schema: { type: string, enum: [prueba, produccion] } }
+    pasarela: { name: pasarela, in: path, required: true, schema: { type: string, enum: [mercadopago] } }
+    cursor: { name: cursor, in: query, description: Valor de «siguiente» de la página anterior, schema: { type: string } }
+  headers:
+    RateLimit-Limit: { schema: { type: integer }, description: Pedidos permitidos por minuto }
+    RateLimit-Remaining: { schema: { type: integer }, description: Pedidos que quedan en el minuto actual }
+    RateLimit-Reset: { schema: { type: integer }, description: Segundos hasta que se renueva el cupo }
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [codigo, mensaje]
+          properties:
+            codigo: { type: string, description: 'Estable, en snake_case: programá contra este valor' }
+            mensaje: { type: string, description: Qué pasó y qué hacer, en español }
+            campo: { type: string }
+            pasarela: { type: string }
+            detallePasarela: { type: object, description: Respuesta original de la pasarela }
+            opciones: { type: array, items: {}, description: Valores entre los que hay que elegir }
+  responses:
+    DatoInvalido:
+      description: Dato inválido
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { error: { codigo: dato_requerido, mensaje: Completá «usuario»., campo: usuario } }
+    SinCredencial:
+      description: Falta la credencial o no es válida
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { error: { codigo: sin_credencial, mensaje: 'Falta la credencial: enviá  Authorization: Bearer <API key o token de sesión>.' } }
+    SoloPanel:
+      description: Hace falta sesión del panel (o el rol ADMIN)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { error: { codigo: solo_panel, mensaje: 'Esta operación se hace desde el panel, con usuario y clave, no con una API key.' } }
+    SuscriptorDeshabilitado:
+      description: La suscripción está deshabilitada
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { error: { codigo: suscriptor_deshabilitado, mensaje: Tu suscripción está deshabilitada. Comunicate con la plataforma para rehabilitarla. } }
+    DemasiadosPedidos:
+      description: Se superó el límite de pedidos por minuto
+      headers:
+        Retry-After: { schema: { type: integer } }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { error: { codigo: demasiados_pedidos, mensaje: Superaste los 600 pedidos por minuto. Esperá 12 segundos y reintentá. } }
+    AmbienteOPasarelaInvalida:
+      description: Ambiente o pasarela inválidos
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { error: { codigo: ambiente_invalido, mensaje: 'Indicá el ambiente: ?ambiente=prueba o ?ambiente=produccion.', campo: ambiente } }
+    CredencialesInexistentes:
+      description: No hay credenciales para esa pasarela y ambiente (o son de otro suscriptor)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { error: { codigo: credenciales_inexistentes, mensaje: 'No hay credenciales de Mercado Pago para el ambiente prueba. Cargalas con PUT /pasarelas/mercadopago/credenciales?ambiente=prueba.', pasarela: mercadopago } }
+    PasarelaNoDisponible:
+      description: La pasarela no respondió o respondió con error (reintentable)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { error: { codigo: pasarela_no_disponible, mensaje: Mercado Pago no está respondiendo bien. Reintentá en unos minutos., pasarela: mercadopago, detallePasarela: { http: 503 } } }
+    SinDispositivos:
+      description: La pasarela no permite administrar sucursales, cajas ni terminales
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { error: { codigo: operacion_no_soportada, mensaje: Getnet no permite administrar sucursales, cajas ni terminales desde el orquestador., pasarela: getnet } }

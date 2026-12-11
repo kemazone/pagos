@@ -1,0 +1,67 @@
+// Autenticación (docs/ARQUITECTURA.md, sección 4). Un solo encabezado: Authorization: Bearer <credencial>
+//   - API key del suscriptor (op_<ambiente>_…): para sus integraciones
+//   - JWT del panel: usuario y clave -> token con el suscriptor activo
+// Tras autenticar, el resto del pedido corre en el contexto del suscriptor (src/tenant.js): ninguna consulta puede ver otro suscriptor.
+const jwt = require('jsonwebtoken');
+const E = require('../entities');
+const tenant = require('../tenant');
+const apikeys = require('../seguridad/apikeys');
+const { ErrorApi, asincrono } = require('./errores');
+
+const DURACION = process.env.JWT_DURACION || '12h';
+const secreto = () => {
+  const s = process.env.JWT_SECRET;
+  if (!s) throw new Error('Falta JWT_SECRET en el .env');
+  return s;
+};
+const firmar = (usuarioId, suscriptorId) => jwt.sign({ sub: String(usuarioId), sus: suscriptorId }, secreto(), { expiresIn: DURACION });
+
+const sinCredencial = () => new ErrorApi(401, 'sin_credencial', 'Falta la credencial: enviá  Authorization: Bearer <API key o token de sesión>.');
+const credencialInvalida = () => new ErrorApi(401, 'credencial_invalida', 'La credencial no es válida, está revocada o venció. Generá una API key nueva o volvé a iniciar sesión.');
+const suscriptorInactivo = () => new ErrorApi(403, 'suscriptor_deshabilitado', 'Tu suscripción está deshabilitada. Comunicate con la plataforma para rehabilitarla.');
+
+const USO_CADA_MS = 60 * 1000; // ultimoUso se actualiza como mucho una vez por minuto por clave
+
+// Todo esto corre como sistema: todavía no hay suscriptor en contexto; las consultas filtran explícitamente.
+const porApiKey = (clave) => tenant.sistema(async () => {
+  if (!apikeys.ambienteDe(clave)) throw credencialInvalida();
+  const k = await E.ApiKey.findOne({ where: { hash: apikeys.hash(clave) } });
+  if (!k || k.revocadaEn || !apikeys.coincide(clave, k.hash)) throw credencialInvalida();
+  const s = await E.Suscriptor.findByPk(k.SuscriptorId);
+  if (!s) throw credencialInvalida();
+  if (!s.activo) throw suscriptorInactivo();
+  const ahora = new Date();
+  if (!k.ultimoUso || ahora - new Date(k.ultimoUso) > USO_CADA_MS) await E.ApiKey.update({ ultimoUso: ahora }, { where: { id: k.id } });
+  return { tipo: 'apikey', suscriptorId: s.id, ambiente: k.ambiente, apiKeyId: k.id };
+});
+
+const porJwt = (token) => tenant.sistema(async () => {
+  let p;
+  try { p = jwt.verify(token, secreto()); } catch { throw credencialInvalida(); }
+  const u = await E.Usuario.findByPk(Number(p.sub));
+  if (!u || !u.activo) throw credencialInvalida();
+  const m = await E.UsuarioSuscriptor.findOne({ where: { UsuarioId: u.id, SuscriptorId: p.sus, activo: true } });
+  if (!m) throw credencialInvalida();
+  const s = await E.Suscriptor.findByPk(p.sus);
+  if (!s) throw credencialInvalida();
+  if (!s.activo) throw suscriptorInactivo();
+  return { tipo: 'usuario', suscriptorId: s.id, usuarioId: u.id, rol: m.rol, esSuperAdmin: !!u.esSuperAdmin };
+});
+
+const bearer = (req) => { const m = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization || ''); return m ? m[1] : null; };
+
+// autenticar(): acepta API key y sesión del panel. autenticar({ soloPanel: true }): solo sesión del panel (p. ej. administrar API keys)
+const autenticar = ({ soloPanel = false } = {}) => asincrono(async (req, res, next) => {
+  const c = bearer(req);
+  if (!c) throw sinCredencial();
+  const auth = apikeys.esApiKey(c) ? await porApiKey(c) : await porJwt(c);
+  if (soloPanel && auth.tipo !== 'usuario') throw new ErrorApi(403, 'solo_panel', 'Esta operación se hace desde el panel, con usuario y clave, no con una API key.');
+  req.auth = auth;
+  tenant.run(auth.suscriptorId, () => next());
+});
+
+// Rol mínimo de un usuario del panel dentro del suscriptor
+const soloRol = (...roles) => (req, res, next) => (req.auth && req.auth.tipo === 'usuario' && roles.includes(req.auth.rol) ? next()
+  : next(new ErrorApi(403, 'sin_permiso', `Hace falta el rol ${roles.join(' o ')} para esta operación. Pedíselo a un administrador de tu suscripción.`)));
+
+module.exports = { autenticar, soloRol, firmar, porApiKey, porJwt };
