@@ -9,7 +9,8 @@
     "dev": "node --watch src/server.js",
     "test": "node test/ejecutar.js",
     "migrar": "node src/migrar.js",
-    "crear-suscriptor": "node src/crear-suscriptor.js"
+    "crear-suscriptor": "node src/crear-suscriptor.js",
+    "crear-superadmin": "node src/crear-superadmin.js"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",
