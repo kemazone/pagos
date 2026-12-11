@@ -16,16 +16,24 @@ Toma el stack, la arquitectura, la forma de trabajo y la guía de interfaz del p
 1. Node.js 22 (mínimo 18) y SQL Server (o `DB_DIALECT=sqlite` para probar en local, con `npm i sqlite3`).
 2. `npm install`
 3. Copiar `.env.example` como `.env` y completar al menos `JWT_SECRET`, `CLAVE_CIFRADO` y los datos de la base. Sin `JWT_SECRET` o sin `CLAVE_CIFRADO` el servidor no arranca.
-4. Crear el primer suscriptor con su administrador:
-   `npm run crear-suscriptor -- --nombre "Comercio SA" --usuario admin@comercio --clave "una-clave-larga"`
+4. Crear el superadministrador de la plataforma, que da de alta los suscriptores desde el panel:
+   `npm run crear-superadmin -- --usuario plataforma@empresa --clave "una-clave-larga" [--nombre "Mesa de ayuda"]`
+   (Sin panel, `npm run crear-suscriptor -- --nombre "Comercio SA" --usuario admin@comercio --clave "una-clave-larga"` sigue creando un suscriptor con su administrador.)
 5. `npm start` (o `npm run dev`). Al iniciar crea las tablas que faltan y aplica las migraciones pendientes (`npm run migrar -- --estado` para ver el estado).
 6. `npm test` corre todos los tests con la base simulada; `npm test -- api` corre solo los que tienen «api» en el nombre.
 
 ## Panel web
-Con el servidor andando, el panel está en `http://localhost:3100/panel/` (la raíz `/` lleva ahí). Se entra con el usuario creado con `npm run crear-suscriptor`. Por ahora tiene:
+Con el servidor andando, el panel está en `http://localhost:3100/panel/` (la raíz `/` lleva ahí). El superadministrador entra con el usuario creado con `npm run crear-superadmin` y da de alta cada suscriptor con su primer administrador; ese administrador suma al resto de su equipo.
+
+Para cada suscripción:
 - **Pasarelas:** estado de cada una por ambiente, conexión con un clic (Mercado Pago) o carga de credenciales a mano, prueba de la conexión, URL de notificaciones para copiar, desconexión, y sucursales, cajas y terminales (QR y Point).
 - **API keys:** crear (la clave se muestra una sola vez), listar y revocar.
-- Selector de ambiente (prueba / producción) y de suscripción, si el usuario opera en varias.
+- **Equipo:** quién entra al panel y con qué rol (administrador u operador); sumar, cambiar el rol, desactivar y reactivar.
+- **Mi suscripción:** nombre, CUIT y estado.
+- Selector de ambiente (prueba / producción) y de suscripción, si el usuario opera en varias. **Mi cuenta** (el nombre arriba a la derecha): cambiar la clave.
+
+Para la plataforma (solo superadministradores):
+- **Suscriptores:** listado con filtro por estado, alta con su primer administrador, edición de nombre y CUIT, y habilitar / deshabilitar.
 
 Las pantallas siguen `docs/GUIA-UI.md`. El panel no usa framework ni paso de compilación: son `public/index.html`, `public/app.js` y `public/styles.css`.
 
@@ -57,8 +65,19 @@ Los pasos que faltan del ejemplo de punta a punta (cobrar → recibir el webhook
 
 ## Versiones
 
+### 0.4.0: plataforma (alta de suscriptores), equipo, mi suscripción y cambio de clave
+El alta de suscriptores pasa de la consola al panel, como decidió Kema el 11/12: solo la hace la plataforma, sin autoregistro ni planes.
+- **Superadministrador:** `npm run crear-superadmin` crea (o marca) el usuario de la plataforma. Si no trabaja en ninguna suscripción, al entrar recibe la *sesión de la plataforma* (`suscriptor: null`), que solo sirve para la plataforma, `/yo` y las sesiones; cualquier otra ruta responde `403 sesion_de_plataforma`. Si además trabaja en alguna suscripción, entra a ella y ve la sección Plataforma en el menú; `POST /sesiones/cambio` con `{ plataforma: true }` pasa a la sesión de la plataforma.
+- **`/plataforma/suscriptores`** (solo superadministradores, desde el panel): listar (con administradores y cantidad de personas, nunca datos de negocio), ver, dar de alta con el primer administrador, cambiar nombre o CUIT, habilitar y deshabilitar. Deshabilitar corta en el acto las API keys y las sesiones del suscriptor, sin borrar nada. Si el usuario del administrador ya existe, se lo suma y entra con su clave de siempre. Si un dato está mal, no se crea nada.
+- **`/usuarios`** (equipo): un ADMIN suma personas (nuevas, con clave inicial, o existentes de otra suscripción), cambia su rol y las desactiva o reactiva. Nadie puede cambiarse el rol ni desactivarse a sí mismo, así siempre queda un administrador. El nombre y la clave son de la persona (el usuario es global), así que desde un suscriptor no se cambian.
+- **`/suscriptor`** (mi suscripción): ver los datos; un ADMIN cambia nombre y CUIT.
+- **`POST /sesiones/clave`:** cambiar la clave propia, pidiendo la actual; los errores cuentan en el límite de intentos de ingreso. Las sesiones ya abiertas siguen valiendo hasta que vencen.
+- **CUIT validado** con su dígito verificador y guardado como `30-12345678-9`; no se repite entre suscriptores. Las claves iniciales piden al menos 10 caracteres; el panel ofrece generar una y muestra los datos de acceso para pasarlos.
+- `docs/openapi.yaml`: las rutas nuevas, y cuatro descripciones con «:» entre comillas, que hacían que el YAML no fuera válido para otras herramientas.
+- Pendiente: que la plataforma pueda restablecer la clave de un administrador que la perdió, y una búsqueda por nombre cuando haya muchos suscriptores.
+
 ### 0.3.0: panel web (ingreso, pasarelas y API keys)
-Primera parte del panel del suscriptor, para configurar sin usar curl. El alta de suscriptores sigue siendo de la plataforma (`npm run crear-suscriptor`); su pantalla viene después.
+Primera parte del panel del suscriptor, para configurar sin usar curl. El alta de suscriptores seguía siendo por consola (`npm run crear-suscriptor`); su pantalla llegó en la 0.4.0.
 - **Panel en `/panel/`** (mismo servidor y despliegue que la API), con cabeceras de seguridad: CSP sin código en línea, no se puede incrustar en otro sitio, `nosniff`, sin `Referer`.
 - **Sesión en cookie HttpOnly** para el panel: con `Pagos-Panel: 1`, `POST /sesiones` deja el JWT en la cookie `pagos_sesion` (SameSite=Strict, Secure detrás de HTTPS) en lugar de devolverlo; la cookie solo vale con ese encabezado. Así un script inyectado no puede leer la sesión y otro sitio no puede usarla. Las integraciones siguen igual, con `Authorization: Bearer`.
 - **`POST /sesiones/cambio`** (pasar a otro suscriptor sin volver a escribir la clave) y **`DELETE /sesiones`** (cerrar sesión).

@@ -35,11 +35,19 @@ const porApiKey = (clave) => tenant.sistema(async () => {
   return { tipo: 'apikey', suscriptorId: s.id, ambiente: k.ambiente, apiKeyId: k.id };
 });
 
-const porJwt = (token) => tenant.sistema(async () => {
+// Sesión de la plataforma: la de un superadministrador sin suscriptor activo (sus = null). Solo sirve para /plataforma, /yo y /sesiones.
+const deLaPlataforma = (u) => ({ tipo: 'usuario', suscriptorId: null, usuarioId: u.id, rol: null, esSuperAdmin: true });
+const soloPlataforma = () => new ErrorApi(403, 'solo_plataforma', 'Esta operación es de la plataforma: la hace un superadministrador. Si necesitás dar de alta o habilitar un suscriptor, pedíselo a la plataforma.');
+
+// plataforma: true -> para las rutas de la plataforma: alcanza con que el usuario sea superadministrador, sea cual sea el suscriptor
+// de su sesión (y aunque ese suscriptor esté deshabilitado).
+const porJwt = (token, { plataforma = false } = {}) => tenant.sistema(async () => {
   let p;
   try { p = jwt.verify(token, secreto()); } catch { throw credencialInvalida(); }
   const u = await E.Usuario.findByPk(Number(p.sub));
   if (!u || !u.activo) throw credencialInvalida();
+  if (plataforma) { if (!u.esSuperAdmin) throw soloPlataforma(); return deLaPlataforma(u); }
+  if (p.sus === null || p.sus === undefined) { if (u.esSuperAdmin) return deLaPlataforma(u); throw credencialInvalida(); }
   const m = await E.UsuarioSuscriptor.findOne({ where: { UsuarioId: u.id, SuscriptorId: p.sus, activo: true } });
   if (!m) throw credencialInvalida();
   const s = await E.Suscriptor.findByPk(p.sus);
@@ -68,15 +76,24 @@ const atributos = (req) => `Path=/api/v1; HttpOnly; SameSite=Strict${req.secure 
 const ponerCookie = (req, res, token) => res.append('Set-Cookie', `${COOKIE}=${encodeURIComponent(token)}; ${atributos(req)}`);
 const borrarCookie = (req, res) => res.append('Set-Cookie', `${COOKIE}=; ${atributos(req)}; Max-Age=0`);
 
-// autenticar(): acepta API key y sesión del panel. autenticar({ soloPanel: true }): solo sesión del panel (p. ej. administrar API keys)
-const autenticar = ({ soloPanel = false } = {}) => asincrono(async (req, res, next) => {
+const soloPanelError = () => new ErrorApi(403, 'solo_panel', 'Esta operación se hace desde el panel, con usuario y clave, no con una API key.');
+const sesionDePlataforma = () => new ErrorApi(403, 'sesion_de_plataforma', 'Estás en la sesión de la plataforma, que no opera en ninguna suscripción. Elegí una suscripción para trabajar en ella.');
+
+// autenticar(): acepta API key y sesión del panel, y corre el resto del pedido en el contexto del suscriptor.
+//   { soloPanel: true }: solo sesión del panel (p. ej. administrar API keys)
+//   { plataforma: true }: solo un superadministrador, desde el panel; corre como sistema (filtra explícitamente por suscriptor)
+//   { sinSuscriptor: true }: además acepta la sesión de la plataforma (sin suscriptor); en ese caso no hay contexto de suscriptor
+//     y cualquier consulta a datos de un suscriptor falla
+const autenticar = ({ soloPanel = false, plataforma = false, sinSuscriptor = false } = {}) => asincrono(async (req, res, next) => {
   let c = bearer(req), via = 'bearer';
   if (!c && esPanel(req)) { c = leerCookie(req); via = 'cookie'; }
   if (!c) throw sinCredencial();
   if (via === 'cookie' && apikeys.esApiKey(c)) throw credencialInvalida();
-  const auth = { ...(apikeys.esApiKey(c) ? await porApiKey(c) : await porJwt(c)), via };
-  if (soloPanel && auth.tipo !== 'usuario') throw new ErrorApi(403, 'solo_panel', 'Esta operación se hace desde el panel, con usuario y clave, no con una API key.');
+  if ((soloPanel || plataforma) && apikeys.esApiKey(c)) { await porApiKey(c); throw soloPanelError(); }
+  const auth = { ...(apikeys.esApiKey(c) ? await porApiKey(c) : await porJwt(c, { plataforma })), via };
   req.auth = auth;
+  if (plataforma) return tenant.sistema(() => next());
+  if (auth.suscriptorId === null) { if (sinSuscriptor) return next(); throw sesionDePlataforma(); }
   tenant.run(auth.suscriptorId, () => next());
 });
 
