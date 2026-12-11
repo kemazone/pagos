@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Orquestador de pagos
-  version: 0.3.0
+  version: 0.4.0
   description: |
     API unificada para operar con varias pasarelas de pago (Mercado Pago, Mobbex, Getnet) usando las credenciales de cada suscriptor.
     Normas de diseño: docs/GUIA-API.md. Todos los errores siguen el formato único `Error`.
