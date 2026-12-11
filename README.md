@@ -34,11 +34,29 @@ curl -X POST http://localhost:3100/api/v1/api-keys -H "authorization: Bearer $TO
 
 # 3. Usarla
 curl http://localhost:3100/api/v1/yo -H "authorization: Bearer op_prueba_…"
+
+# 4. Cargar las credenciales de Mercado Pago (desde el panel, rol ADMIN). Vuelven enmascaradas, con la URL de webhook a configurar.
+curl -X PUT 'http://localhost:3100/api/v1/pasarelas/mercadopago/credenciales?ambiente=prueba' -H "authorization: Bearer $TOKEN" \
+  -H 'content-type: application/json' -d '{"accessToken":"TEST-…","secretoWebhook":"…"}'
+#    o conectar la cuenta con un clic: POST /pasarelas/mercadopago/oauth?ambiente=prueba -> { url } (abrirla en el navegador)
+
+# 5. Probarlas contra Mercado Pago
+curl -X POST http://localhost:3100/api/v1/pasarelas/mercadopago/prueba -H "authorization: Bearer op_prueba_…"
 ```
 
-Los pasos siguientes del ejemplo de punta a punta (cargar credenciales de una pasarela → cobrar → recibir el webhook) se agregan con esas funciones.
+Los pasos que faltan del ejemplo de punta a punta (cobrar → recibir el webhook) se agregan con el servicio de cobros.
 
 ## Versiones
+
+### 0.2.0: credenciales cifradas por suscriptor y adaptador de Mercado Pago
+Primera pasarela, sobre el contrato de `docs/INTERFAZ-PASARELAS.md`. Todavía no hay endpoints de cobros: este adaptador es lo que va a usar el servicio de cobros.
+- **Credenciales por suscriptor, pasarela y ambiente** (`src/credenciales`, tabla `credenciales_pasarela`): se guardan solo cifradas (AES-256-GCM con `CLAVE_CIFRADO`), se devuelven siempre enmascaradas (`APP_USR-…a1b2`) y nunca se aceptan datos de tarjeta. Endpoints `GET /pasarelas`, `GET|PUT|DELETE /pasarelas/{pasarela}/credenciales` y `POST /pasarelas/{pasarela}/prueba`. Cargar o revocar: solo un ADMIN desde el panel. Si la pasarela rechaza las credenciales quedan `invalida`, con el motivo, hasta que se vuelvan a cargar.
+- **Conexión con un clic (OAuth de Mercado Pago)**, como en gestión de bienes: `POST /pasarelas/mercadopago/oauth` devuelve la URL de autorización y `/oauth/regreso` guarda los tokens del suscriptor que la inició (state firmado, vence a los 15 minutos). El token se renueva solo cuando faltan menos de 10 días.
+- **Webhooks entrantes** en `/api/v1/webhooks/{pasarela}/{token}`: el token (uno por credencial, se guarda su hash) identifica suscriptor y ambiente; se valida la firma `x-signature` de Mercado Pago (con tolerancia de 10 minutos para frenar reenvíos) y se responde enseguida. El aviso normalizado queda listo para el servicio de cobros, que siempre confirmará el estado consultando a la pasarela.
+- **Adaptador de Mercado Pago** (`src/pasarelas/mercadopago`, tomado de `src/mercadopago` de gestión de bienes) con los cuatro modos de cobro desde el inicio: link de pago (Checkout Pro), tarjeta con token (Bricks, con captura en dos pasos), QR (dinámico, estático o híbrido, en una caja) y Point (orden a la terminal). Además: consulta y búsqueda por referencia (varios intentos: manda el mejor), reintegro total y parcial, cancelación (en una terminal Point queda pedida hasta que Mercado Pago la confirma), traducción de los estados de pagos y órdenes a los estados unificados, errores normalizados con mensajes que dicen qué hacer, y conciliación de pagos contra cobros.
+- **Sucursales, cajas y terminales** de la cuenta del suscriptor (de gestión de bienes), para preparar QR y Point: `GET|POST /pasarelas/{pasarela}/sucursales`, `GET|POST …/cajas`, `GET …/terminales` y `PUT …/terminales/{id}` (modo PDV o autónomo).
+- **Base común de pasarelas**: `ErrorPasarela` y saneamiento de datos sensibles (`src/pasarelas/errores.js`) y registro de adaptadores que verifica el contrato al arrancar (`src/pasarelas/registro.js`, `PASARELAS_HABILITADAS`).
+- Variables nuevas en `.env.example`: `URL_PUBLICA`, `URL_PANEL`, `PASARELAS_HABILITADAS` y las de la aplicación de Mercado Pago para OAuth.
 
 ### 0.1.0: esqueleto de la API
 Base sobre la que se construyen las pasarelas, sin lógica de ninguna pasarela todavía.

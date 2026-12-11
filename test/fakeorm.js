@@ -47,5 +47,6 @@ const entidades = () => ({
   UsuarioSuscriptor: modelo('UsuarioSuscriptor', { rol: 'OPERADOR', activo: true }, { aislado: true }),
   ApiKey: modelo('ApiKey', { revocadaEn: null, ultimoUso: null }, { aislado: true, unicos: [['hash']] }),
   PedidoIdempotente: modelo('PedidoIdempotente', {}, { aislado: true, unicos: [['SuscriptorId', 'clave']] }),
+  CredencialPasarela: modelo('CredencialPasarela', { origen: 'manual', estado: 'activa', ultimaPruebaEn: null, ultimoError: null }, { aislado: true, unicos: [['SuscriptorId', 'pasarela', 'ambiente'], ['tokenWebhookHash']] }),
 });
 module.exports = { modelo, instalar, entidades, Op };
