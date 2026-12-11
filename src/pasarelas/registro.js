@@ -24,7 +24,10 @@ function obtener(id) {
   }
   return adaptadores.get(id);
 }
-const listar = () => [...adaptadores.values()].filter((a) => habilitada(a.id)).map((a) => ({ id: a.id, nombre: a.nombre, capacidades: a.capacidades() }));
+const listar = () => [...adaptadores.values()].filter((a) => habilitada(a.id)).map((a) => ({ id: a.id, nombre: a.nombre, capacidades: a.capacidades(), campos: camposPublicos(a) }));
+// Campos que se cargan a mano (para armar el formulario sin escribirlos en el panel). Sin los internos ni los formatos.
+const camposPublicos = (a) => (a.camposCredenciales ? a.camposCredenciales() : []).filter((c) => !c.interno)
+  .map((c) => ({ campo: c.campo, etiqueta: c.etiqueta || c.campo, obligatorio: !!c.obligatorio, secreto: !!c.secreto, ...(c.ayuda ? { ayuda: c.ayuda } : {}) }));
 
 // Pasarelas incluidas en esta versión. Se registran al cargar el módulo (los tests pueden limpiar y registrar dobles).
 function registrarIncluidas() { if (!adaptadores.has('mercadopago')) registrar(require('./mercadopago')()); }

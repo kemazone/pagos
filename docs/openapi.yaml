@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Orquestador de pagos
-  version: 0.2.1
+  version: 0.3.0
   description: |
     API unificada para operar con varias pasarelas de pago (Mercado Pago, Mobbex, Getnet) usando las credenciales de cada suscriptor.
     Normas de diseño: docs/GUIA-API.md. Todos los errores siguen el formato único `Error`.
@@ -9,6 +9,10 @@ info:
     **Autenticación:** `Authorization: Bearer <credencial>`, donde la credencial es
     - una **API key** del suscriptor (`op_prueba_…` u `op_produccion_…`) para integraciones, o
     - el **token de sesión** del panel (JWT) que devuelve `POST /sesiones`.
+
+    **Panel web** (`/panel/`): con el encabezado `Pagos-Panel: 1`, `POST /sesiones` no devuelve el token sino que lo deja
+    en la cookie `pagos_sesion` (HttpOnly, SameSite=Strict, Path=/api/v1, Secure detrás de HTTPS). La cookie solo se acepta
+    en pedidos que traen `Pagos-Panel: 1` y nunca reemplaza a un `Authorization` presente.
 servers:
   - url: /api/v1
 tags:
@@ -43,7 +47,7 @@ paths:
     post:
       tags: [Sesiones]
       summary: Iniciar sesión en el panel
-      description: Devuelve un token (JWT) para operar en un suscriptor. Si el usuario pertenece a varios y no se indica `suscriptorId`, responde 409 con las opciones.
+      description: Devuelve un token (JWT) para operar en un suscriptor. Si el usuario pertenece a varios y no se indica `suscriptorId`, responde 409 con las opciones. Con `Pagos-Panel: 1` el token no va en el cuerpo sino en la cookie de sesión del panel.
       security: []
       requestBody:
         required: true
@@ -80,6 +84,55 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
               example: { error: { codigo: elegir_suscriptor, mensaje: 'Tu usuario opera en varios suscriptores: repetí el pedido indicando «suscriptorId» (uno de «opciones»).', campo: suscriptorId, opciones: [{ id: 1, nombre: Comercio SA, rol: ADMIN }, { id: 2, nombre: Otro SRL, rol: OPERADOR }] } }
+        '429':
+          description: Demasiados intentos fallidos (5 por usuario y dirección, 20 por dirección, en 15 minutos). Retry-After dice cuántos segundos esperar.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { codigo: demasiados_intentos, mensaje: Hubo demasiados intentos fallidos. Esperá 15 minuto(s) y reintentá, o pedile a un administrador que revise tu usuario. } }
+    delete:
+      tags: [Sesiones]
+      summary: Cerrar la sesión del panel
+      description: Borra la cookie de sesión. Un token Bearer no se guarda en el servidor y vence a las `JWT_DURACION`.
+      security: []
+      responses:
+        '200':
+          description: Sesión cerrada
+          content:
+            application/json:
+              example: { cerrada: true }
+  /sesiones/cambio:
+    post:
+      tags: [Sesiones]
+      summary: Pasar a otro suscriptor del mismo usuario
+      description: Solo con sesión del panel. Emite una sesión nueva para el suscriptor indicado (en la cookie si el pedido trae `Pagos-Panel: 1`; si no, en `token`).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [suscriptorId]
+              properties:
+                suscriptorId: { type: integer }
+            example: { suscriptorId: 2 }
+      responses:
+        '200':
+          description: Sesión en el otro suscriptor
+          content:
+            application/json:
+              example:
+                suscriptor: { id: 2, nombre: Otro SRL, rol: OPERADOR }
+                suscriptores: [{ id: 1, nombre: Comercio SA, rol: ADMIN }, { id: 2, nombre: Otro SRL, rol: OPERADOR }]
+                usuario: { id: 1, usuario: admin@comercio, nombre: admin@comercio }
+        '400': { $ref: '#/components/responses/DatoInvalido' }
+        '401': { $ref: '#/components/responses/SinCredencial' }
+        '403':
+          description: Con API key, o suscriptor al que el usuario no pertenece
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { codigo: sin_acceso_al_suscriptor, mensaje: 'No tenés acceso a ese suscriptor: elegí uno de «opciones».', campo: suscriptorId, opciones: [{ id: 1, nombre: Comercio SA, rol: ADMIN }] } }
   /yo:
     get:
       tags: [Sesiones]
@@ -92,7 +145,7 @@ paths:
             application/json:
               examples:
                 apiKey: { value: { tipo: apikey, suscriptor: { id: 1, nombre: Comercio SA }, ambiente: prueba } }
-                panel: { value: { tipo: usuario, suscriptor: { id: 1, nombre: Comercio SA }, usuarioId: 1, rol: ADMIN } }
+                panel: { value: { tipo: usuario, suscriptor: { id: 1, nombre: Comercio SA }, usuarioId: 1, rol: ADMIN, usuario: { id: 1, usuario: admin@comercio, nombre: admin@comercio }, suscriptores: [{ id: 1, nombre: Comercio SA, rol: ADMIN }] } }
         '401': { $ref: '#/components/responses/SinCredencial' }
         '403': { $ref: '#/components/responses/SuscriptorDeshabilitado' }
         '429': { $ref: '#/components/responses/DemasiadosPedidos' }
@@ -168,13 +221,13 @@ paths:
     get:
       tags: [Pasarelas]
       summary: Pasarelas disponibles, sus capacidades y las credenciales cargadas
-      description: Las capacidades dicen de antemano qué operaciones admite cada pasarela (docs/INTERFAZ-PASARELAS.md §3.2). Las credenciales vienen siempre enmascaradas.
+      description: Las capacidades dicen de antemano qué operaciones admite cada pasarela (docs/INTERFAZ-PASARELAS.md §3.2). `campos` lista lo que se carga a mano en `PUT …/credenciales` (con etiqueta y ayuda, para armar el formulario). Las credenciales vienen siempre enmascaradas.
       responses:
         '200':
           description: Pasarelas habilitadas en esta instalación
           content:
             application/json:
-              example: { datos: [{ id: mercadopago, nombre: Mercado Pago, capacidades: { modos: [checkout, token, qr, point], dispositivos: { qr: true, point: true, gestion: true }, captura: { diferida: true, parcial: true, venceEnDias: 7 }, reintegro: { total: true, parcial: true, multiplesParciales: true, mismoDiaParcial: true }, cancelacion: true, monedas: [ARS], requierePagador: [], webhookFirmado: true, conexionConUnClic: true }, credenciales: [] }] }
+              example: { datos: [{ id: mercadopago, nombre: Mercado Pago, capacidades: { modos: [checkout, token, qr, point], dispositivos: { qr: true, point: true, gestion: true }, captura: { diferida: true, parcial: true, venceEnDias: 7 }, reintegro: { total: true, parcial: true, multiplesParciales: true, mismoDiaParcial: true }, cancelacion: true, monedas: [ARS], requierePagador: [], webhookFirmado: true, conexionConUnClic: true }, campos: [{ campo: accessToken, etiqueta: Access Token, obligatorio: true, secreto: true, ayuda: 'En Mercado Pago: Tus integraciones › tu aplicación › Credenciales…' }, { campo: publicKey, etiqueta: Public Key, obligatorio: false, secreto: false }, { campo: secretoWebhook, etiqueta: Clave secreta de webhooks, obligatorio: false, secreto: true }], credenciales: [] }] }
         '401': { $ref: '#/components/responses/SinCredencial' }
   /pasarelas/{pasarela}/credenciales:
     get:
@@ -480,7 +533,7 @@ components:
     bearer:
       type: http
       scheme: bearer
-      description: API key del suscriptor (op_…) o token de sesión del panel
+      description: API key del suscriptor (op_…) o token de sesión del panel (el panel web usa la cookie pagos_sesion con el encabezado Pagos-Panel 1)
   parameters:
     limite: { name: limite, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
     ambiente: { name: ambiente, in: query, description: 'prueba o produccion. Con una API key, si falta, se usa el de la clave', schema: { type: string, enum: [prueba, produccion] } }

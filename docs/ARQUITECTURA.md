@@ -50,7 +50,7 @@ Se reutiliza `src/tenant.js` de gestión de bienes, con **suscriptor** en lugar 
 
 | Quién | Cómo |
 |---|---|
-| Personas en el panel | Usuario y clave → JWT con el suscriptor activo (igual que gestión de bienes). Roles y permisos por pantalla y por entidad. |
+| Personas en el panel | Usuario y clave → JWT con el suscriptor activo (igual que gestión de bienes). Roles y permisos por pantalla y por entidad. El panel web (`/panel/`) recibe el JWT en una **cookie HttpOnly, SameSite=Strict** (`pagos_sesion`, solo para `/api/v1`), que solo se acepta con el encabezado `Pagos-Panel: 1` (defensa contra CSRF); el JavaScript del panel nunca ve el token. Límite de intentos fallidos de ingreso por usuario y por dirección. |
 | Sistemas del suscriptor (integraciones) | **API key** por suscriptor y ambiente (prueba / producción), en el encabezado `Authorization: Bearer <clave>`. Formato `op_prueba_…` / `op_produccion_…`. Se guarda solo el hash; se muestra completa una única vez al crearla; se revoca sin borrarla (rotar = crear otra y revocar la vieja). Solo un usuario ADMIN la administra desde el panel. |
 
 ## 5. Pasarelas: un adaptador por pasarela
@@ -109,6 +109,6 @@ Se propone el mismo circuito de gestión de bienes (`docs/CI-CD.md` de ese repo)
 - Cada instalación tiene su propio `.env`, su propia base y su propia `CLAVE_CIFRADO`.
 
 ## 11. Preguntas abiertas
-- ¿El suscriptor necesita panel desde el inicio, o primero solo API?
+- _Resuelto el 11/12:_ panel web en el mismo repo (`public/`, servido en `/panel/`), primero con ingreso, pasarelas y API keys. El alta de suscriptores la hace solo la plataforma; «suscripción» por ahora es alta y configuración, sin planes ni cobro del servicio.
 - ¿Misma base SQL Server que gestión de bienes, o una propia? (Se recomienda una propia.)
 - ¿Gestión de bienes pasará a cobrar a través de este orquestador?

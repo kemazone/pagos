@@ -21,6 +21,14 @@ Toma el stack, la arquitectura, la forma de trabajo y la guía de interfaz del p
 5. `npm start` (o `npm run dev`). Al iniciar crea las tablas que faltan y aplica las migraciones pendientes (`npm run migrar -- --estado` para ver el estado).
 6. `npm test` corre todos los tests con la base simulada; `npm test -- api` corre solo los que tienen «api» en el nombre.
 
+## Panel web
+Con el servidor andando, el panel está en `http://localhost:3100/panel/` (la raíz `/` lleva ahí). Se entra con el usuario creado con `npm run crear-suscriptor`. Por ahora tiene:
+- **Pasarelas:** estado de cada una por ambiente, conexión con un clic (Mercado Pago) o carga de credenciales a mano, prueba de la conexión, URL de notificaciones para copiar, desconexión, y sucursales, cajas y terminales (QR y Point).
+- **API keys:** crear (la clave se muestra una sola vez), listar y revocar.
+- Selector de ambiente (prueba / producción) y de suscripción, si el usuario opera en varias.
+
+Las pantallas siguen `docs/GUIA-UI.md`. El panel no usa framework ni paso de compilación: son `public/index.html`, `public/app.js` y `public/styles.css`.
+
 ## Primeros pasos con la API
 Todas las rutas van bajo `/api/v1`. La credencial va siempre en `Authorization: Bearer <credencial>`.
 
@@ -48,6 +56,15 @@ curl -X POST http://localhost:3100/api/v1/pasarelas/mercadopago/prueba -H "autho
 Los pasos que faltan del ejemplo de punta a punta (cobrar → recibir el webhook) se agregan con el servicio de cobros.
 
 ## Versiones
+
+### 0.3.0: panel web (ingreso, pasarelas y API keys)
+Primera parte del panel del suscriptor, para configurar sin usar curl. El alta de suscriptores sigue siendo de la plataforma (`npm run crear-suscriptor`); su pantalla viene después.
+- **Panel en `/panel/`** (mismo servidor y despliegue que la API), con cabeceras de seguridad: CSP sin código en línea, no se puede incrustar en otro sitio, `nosniff`, sin `Referer`.
+- **Sesión en cookie HttpOnly** para el panel: con `Pagos-Panel: 1`, `POST /sesiones` deja el JWT en la cookie `pagos_sesion` (SameSite=Strict, Secure detrás de HTTPS) en lugar de devolverlo; la cookie solo vale con ese encabezado. Así un script inyectado no puede leer la sesión y otro sitio no puede usarla. Las integraciones siguen igual, con `Authorization: Bearer`.
+- **`POST /sesiones/cambio`** (pasar a otro suscriptor sin volver a escribir la clave) y **`DELETE /sesiones`** (cerrar sesión).
+- **Límite de intentos de ingreso:** 5 fallas en 15 minutos bloquean ese usuario desde esa dirección, y 20 bloquean la dirección (`429 demasiados_intentos` con `Retry-After`). Configurable con `INGRESO_INTENTOS_USUARIO` e `INGRESO_INTENTOS_IP`.
+- **`GET /pasarelas` informa `campos`**: qué se carga a mano para cada pasarela, con etiqueta, obligatoriedad, si es secreto y una ayuda. El panel arma el formulario con eso, así Mobbex y Getnet no van a necesitar cambios en el panel.
+- `GET /yo` con sesión del panel suma el usuario y la lista de suscriptores (para el selector).
 
 ### 0.2.1: diseño de la interfaz común de pasarelas
 Documento `docs/INTERFAZ-PASARELAS.md`, que fija el contrato de los adaptadores antes de escribirlos y es el que siguen las versiones 0.1.0 y 0.2.0.

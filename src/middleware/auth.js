@@ -50,11 +50,31 @@ const porJwt = (token) => tenant.sistema(async () => {
 
 const bearer = (req) => { const m = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization || ''); return m ? m[1] : null; };
 
+// Sesión del panel web: el JWT viaja en una cookie HttpOnly (el JavaScript de la página no la puede leer) y SameSite=Strict.
+// Además, la cookie solo se acepta si el pedido trae el encabezado «Pagos-Panel: 1»: otro sitio no puede agregar ese
+// encabezado sin una autorización CORS que la API no da, así que no puede usar la sesión de quien visita (CSRF).
+const COOKIE = 'pagos_sesion';
+const ENCABEZADO_PANEL = 'pagos-panel';
+const esPanel = (req) => req.headers[ENCABEZADO_PANEL] === '1';
+const leerCookie = (req) => {
+  for (const parte of String(req.headers.cookie || '').split(';')) {
+    const i = parte.indexOf('='); if (i < 0) continue;
+    if (parte.slice(0, i).trim() === COOKIE) return decodeURIComponent(parte.slice(i + 1).trim()) || null;
+  }
+  return null;
+};
+// Cookie de sesión del navegador (sin Max-Age: se borra al cerrarlo; el JWT vence igual a las JWT_DURACION). Secure detrás de HTTPS.
+const atributos = (req) => `Path=/api/v1; HttpOnly; SameSite=Strict${req.secure ? '; Secure' : ''}`;
+const ponerCookie = (req, res, token) => res.append('Set-Cookie', `${COOKIE}=${encodeURIComponent(token)}; ${atributos(req)}`);
+const borrarCookie = (req, res) => res.append('Set-Cookie', `${COOKIE}=; ${atributos(req)}; Max-Age=0`);
+
 // autenticar(): acepta API key y sesión del panel. autenticar({ soloPanel: true }): solo sesión del panel (p. ej. administrar API keys)
 const autenticar = ({ soloPanel = false } = {}) => asincrono(async (req, res, next) => {
-  const c = bearer(req);
+  let c = bearer(req), via = 'bearer';
+  if (!c && esPanel(req)) { c = leerCookie(req); via = 'cookie'; }
   if (!c) throw sinCredencial();
-  const auth = apikeys.esApiKey(c) ? await porApiKey(c) : await porJwt(c);
+  if (via === 'cookie' && apikeys.esApiKey(c)) throw credencialInvalida();
+  const auth = { ...(apikeys.esApiKey(c) ? await porApiKey(c) : await porJwt(c)), via };
   if (soloPanel && auth.tipo !== 'usuario') throw new ErrorApi(403, 'solo_panel', 'Esta operación se hace desde el panel, con usuario y clave, no con una API key.');
   req.auth = auth;
   tenant.run(auth.suscriptorId, () => next());
@@ -64,4 +84,4 @@ const autenticar = ({ soloPanel = false } = {}) => asincrono(async (req, res, ne
 const soloRol = (...roles) => (req, res, next) => (req.auth && req.auth.tipo === 'usuario' && roles.includes(req.auth.rol) ? next()
   : next(new ErrorApi(403, 'sin_permiso', `Hace falta el rol ${roles.join(' o ')} para esta operación. Pedíselo a un administrador de tu suscripción.`)));
 
-module.exports = { autenticar, soloRol, firmar, porApiKey, porJwt };
+module.exports = { autenticar, soloRol, firmar, porApiKey, porJwt, esPanel, ponerCookie, borrarCookie, COOKIE };

@@ -1,34 +1,71 @@
-// Inicio de sesión del panel: usuario y clave -> JWT con el suscriptor activo
+// Sesiones del panel: usuario y clave -> JWT con el suscriptor activo.
+// - Sin «Pagos-Panel: 1»: el token va en la respuesta (para usar como Bearer).
+// - Con «Pagos-Panel: 1» (el panel web): el token va solo en una cookie HttpOnly y no aparece en el cuerpo.
 const express = require('express');
 const bcrypt = require('bcryptjs');
 const E = require('../entities');
 const tenant = require('../tenant');
-const { firmar } = require('../middleware/auth');
+const { firmar, autenticar, esPanel, ponerCookie, borrarCookie } = require('../middleware/auth');
 const { ErrorApi, asincrono } = require('../middleware/errores');
 
-const r = express.Router();
 const invalidas = () => new ErrorApi(401, 'usuario_o_clave_incorrectos', 'Usuario o clave incorrectos. Revisalos y reintentá.');
+const sinAcceso = (opciones) => new ErrorApi(403, 'sin_acceso_al_suscriptor', 'No tenés acceso a ese suscriptor: elegí uno de «opciones».', { campo: 'suscriptorId', opciones });
 
-r.post('/', asincrono(async (req, res) => {
-  const { usuario, clave, suscriptorId } = req.body || {};
-  if (!usuario || typeof usuario !== 'string') throw new ErrorApi(400, 'dato_requerido', 'Completá «usuario».', { campo: 'usuario' });
-  if (!clave || typeof clave !== 'string') throw new ErrorApi(400, 'dato_requerido', 'Completá «clave».', { campo: 'clave' });
-  const resultado = await tenant.sistema(async () => {
-    const u = await E.Usuario.findOne({ where: { usuario } });
-    if (!u || !u.activo || !(await bcrypt.compare(clave, u.claveHash))) throw invalidas();
-    const membresias = await E.UsuarioSuscriptor.findAll({ where: { UsuarioId: u.id, activo: true } });
-    const suscriptores = [];
-    for (const m of membresias) { const s = await E.Suscriptor.findByPk(m.SuscriptorId); if (s && s.activo) suscriptores.push({ id: s.id, nombre: s.nombre, rol: m.rol }); }
+// Suscriptores activos en los que el usuario tiene una pertenencia activa (corre como sistema: filtra explícitamente)
+const suscriptoresDe = (usuarioId) => tenant.sistema(async () => {
+  const membresias = await E.UsuarioSuscriptor.findAll({ where: { UsuarioId: usuarioId, activo: true } });
+  const lista = [];
+  for (const m of membresias) { const s = await E.Suscriptor.findByPk(m.SuscriptorId); if (s && s.activo) lista.push({ id: s.id, nombre: s.nombre, rol: m.rol }); }
+  return lista;
+});
+const vistaUsuario = (u) => ({ id: u.id, usuario: u.usuario, nombre: u.nombre });
+
+// Entrega la sesión: en cookie si la pide el panel; si no, en el cuerpo
+function entregar(req, res, status, u, elegido, suscriptores) {
+  const token = firmar(u.id, elegido.id), cuerpo = { suscriptor: elegido, suscriptores, usuario: vistaUsuario(u) };
+  if (esPanel(req)) { ponerCookie(req, res, token); return res.status(status).json(cuerpo); }
+  res.status(status).json({ token, ...cuerpo });
+}
+
+function crear({ intentos = require('../middleware/intentos').crear() } = {}) {
+  const r = express.Router();
+
+  r.post('/', asincrono(async (req, res) => {
+    const { usuario, clave, suscriptorId } = req.body || {};
+    if (!usuario || typeof usuario !== 'string') throw new ErrorApi(400, 'dato_requerido', 'Completá «usuario».', { campo: 'usuario' });
+    if (!clave || typeof clave !== 'string') throw new ErrorApi(400, 'dato_requerido', 'Completá «clave».', { campo: 'clave' });
+    const espera = intentos.espera(req.ip, usuario);
+    if (espera) {
+      res.set('Retry-After', String(espera));
+      throw new ErrorApi(429, 'demasiados_intentos', `Hubo demasiados intentos fallidos. Esperá ${Math.ceil(espera / 60)} minuto(s) y reintentá, o pedile a un administrador que revise tu usuario.`);
+    }
+    const u = await tenant.sistema(() => E.Usuario.findOne({ where: { usuario } }));
+    if (!u || !u.activo || !(await bcrypt.compare(clave, u.claveHash))) { intentos.fallo(req.ip, usuario); throw invalidas(); }
+    intentos.exito(req.ip, usuario);
+    const suscriptores = await suscriptoresDe(u.id);
     if (!suscriptores.length) throw new ErrorApi(403, 'sin_suscriptor', 'Tu usuario no tiene ninguna suscripción activa. Pedile acceso a un administrador.');
     let elegido;
     if (suscriptorId !== undefined) {
       elegido = suscriptores.find((s) => s.id === Number(suscriptorId));
-      if (!elegido) throw new ErrorApi(403, 'sin_acceso_al_suscriptor', 'No tenés acceso a ese suscriptor: elegí uno de «opciones».', { campo: 'suscriptorId', opciones: suscriptores });
+      if (!elegido) throw sinAcceso(suscriptores);
     } else if (suscriptores.length === 1) elegido = suscriptores[0];
     else throw new ErrorApi(409, 'elegir_suscriptor', 'Tu usuario opera en varios suscriptores: repetí el pedido indicando «suscriptorId» (uno de «opciones»).', { campo: 'suscriptorId', opciones: suscriptores });
-    return { u, elegido, suscriptores };
-  });
-  const { u, elegido, suscriptores } = resultado;
-  res.status(201).json({ token: firmar(u.id, elegido.id), suscriptor: elegido, suscriptores, usuario: { id: u.id, usuario: u.usuario, nombre: u.nombre } });
-}));
-module.exports = r;
+    entregar(req, res, 201, u, elegido, suscriptores);
+  }));
+
+  // Pasar a otro suscriptor del mismo usuario sin volver a escribir la clave
+  r.post('/cambio', autenticar({ soloPanel: true }), asincrono(async (req, res) => {
+    const id = Number((req.body || {}).suscriptorId);
+    if (!Number.isInteger(id)) throw new ErrorApi(400, 'dato_requerido', 'Indicá «suscriptorId»: el suscriptor al que querés pasar.', { campo: 'suscriptorId' });
+    const suscriptores = await suscriptoresDe(req.auth.usuarioId);
+    const elegido = suscriptores.find((s) => s.id === id);
+    if (!elegido) throw sinAcceso(suscriptores);
+    const u = await tenant.sistema(() => E.Usuario.findByPk(req.auth.usuarioId));
+    entregar(req, res, 200, u, elegido, suscriptores);
+  }));
+
+  // Cerrar la sesión del panel: borra la cookie. (El JWT no se guarda en el servidor: un token Bearer vence a las JWT_DURACION.)
+  r.delete('/', (req, res) => { borrarCookie(req, res); res.json({ cerrada: true }); });
+  return r;
+}
+module.exports = { crear, suscriptoresDe };
