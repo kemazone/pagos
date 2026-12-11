@@ -34,17 +34,17 @@ Convención de marcas:
 | Ambiente de pruebas | Credenciales y usuarios de prueba propios | Las mismas credenciales con `test: true` en el pedido [VERIFICADO] | Sandbox `api-sbx.globalgetnet.com`; producción no publicada [VERIFICADO sandbox / A CONFIRMAR producción] |
 | Checkout alojado | Checkout Pro (preferencias) | `POST /p/checkout` → `data.url` [VERIFICADO] | Web Checkout (disponible en Argentina) [VERIFICADO que existe; endpoints A CONFIRMAR] |
 | Dos pasos | Payments API con `capture: false` y captura posterior; Orders API con estado `action_required / waiting_capture` [VERIFICADO el estado de Orders] | `intent: "payment.2-step"`, captura `POST /p/operations/{id}/capture` con `total`; solo crédito; vence a los **15 días corridos** [VERIFICADO] | `CREDIT_PRE_AUTHORIZATION` y `POST .../payments/capture`, captura ≤ autorizado [VERIFICADO] |
-| Reintegro | Total y parcial (`/v1/payments/{id}/refunds`) | Total `GET /p/operations/{id}/refund`; parcial `POST` con `total`. El mismo día un total es **anulación** (601); un parcial el mismo día **da error** [VERIFICADO] | Reintegro y cancelación existen [VERIFICADO que existen; endpoints A CONFIRMAR] |
+| Reintegro | Total y parcial (`/v1/payments/{id}/refunds`) | Total `GET /p/operations/{id}/refund`; parcial `POST` con `total`. El mismo día un total es **anulación** (601); un parcial el mismo día **da error** [VERIFICADO] | Un solo endpoint `POST /dpm/payments-gwproxy/v2/payments/cancel` con `payment_id`, `payment_method`, `idempotency_key` y `amount?`. El mismo día (antes del corte) es **anulación** y solo total; desde el día siguiente es reintegro, total o parcial. Responde `CANCELED` o `DENIED` con `reason_code` [VERIFICADO 11/12] |
 | Importes | Decimal | Decimal con punto (`XXX.xx`) [VERIFICADO] | **Entero en centavos** (`amount`) [VERIFICADO] |
 | Idempotencia propia | Encabezado `X-Idempotency-Key` [SUPUESTO por lo resuelto en gestión de bienes] | No tiene; `reference` única: no admite dos operaciones pagadas con la misma [VERIFICADO] | Campo `idempotency_key` en el cuerpo, obligatorio [VERIFICADO] |
 | Consulta | `GET /v1/payments/{id}`, búsqueda por `external_reference` | `GET /p/operations/{uid}` y listado `GET /p/entity/operations?reference=…` [VERIFICADO; la guía también muestra un endpoint `2.0/transactions/status`, A CONFIRMAR cuál está vigente] | `GET /dpm/hub-payment-info/v1/payments/info/{payment_id}` [VERIFICADO en la guía] |
-| Webhook: firma | `x-signature: ts=…,v1=…`, HMAC-SHA256 de `id:<data.id>;request-id:<x-request-id>;ts:<ts>;` con la clave secreta de la aplicación [VERIFICADO] | **No documenta firma** [VERIFICADO que no figura] | A CONFIRMAR |
-| Webhook: contenido | Solo aviso (`type`, `action`, `data.id`); hay que consultar el recurso [VERIFICADO] | Trae el pago completo (`data.payment.status.code`, `reference`) [VERIFICADO] | A CONFIRMAR |
-| Webhook: reintentos | Espera 22 s el 200/201; reintenta cada 15 min, luego más espaciado [VERIFICADO] | No documentado | A CONFIRMAR |
+| Webhook: firma | `x-signature: ts=…,v1=…`, HMAC-SHA256 de `id:<data.id>;request-id:<x-request-id>;ts:<ts>;` con la clave secreta de la aplicación [VERIFICADO] | **No documenta firma** [VERIFICADO que no figura] | Sin firma: al suscribir el webhook se elige cómo nos autentica Getnet (Basic con usuario y clave que definimos nosotros, OAuth contra nuestro servidor, o su propio token). Se usa **Basic con credenciales propias de cada suscriptor** [VERIFICADO 11/12] |
+| Webhook: contenido | Solo aviso (`type`, `action`, `data.id`); hay que consultar el recurso [VERIFICADO] | Trae el pago completo (`data.payment.status.code`, `reference`) [VERIFICADO] | JSON con `payment_id`, `order_id`, importe, estado y códigos. Suscripción por tipo de evento (`APPROVED_TRANSACTIONS`, `REFUNDED_TRANSACTIONS`, `CHARGEBACK_NEEDS_RESPONSE`…) con su API de gestión de webhooks. **No hay webhooks en el sandbox** [VERIFICADO 11/12] |
+| Webhook: reintentos | Espera 22 s el 200/201; reintenta cada 15 min, luego más espaciado [VERIFICADO] | No documentado | Espera **204**; reintenta ante otro código, tiempo agotado o error; permite pedir reenvío por API [VERIFICADO 11/12] |
 
 ### Hallazgos que cambian el diseño
 
-1. **Getnet Argentina sí tiene API directa.** La «API regional» de Global Getnet incluye a Argentina; no hace falta pasar por VTEX ni Tiendanube. Pero esa API está pensada para comercios con certificación PCI (recibe la tarjeta). Sin PCI, el adaptador usa **Web Checkout** (alojado) y, para el modo `token`, la tokenización de Getnet. Los endpoints de Web Checkout, de reintegro y de webhooks no están accesibles públicamente con suficiente detalle: **la implementación de Getnet espera a tener acceso al sandbox y la documentación completa** (pedir al comercial de Getnet).
+1. **Getnet Argentina sí tiene API directa.** La «API regional» de Global Getnet incluye a Argentina; no hace falta pasar por VTEX ni Tiendanube. Pero esa API está pensada para comercios con certificación PCI (recibe la tarjeta). Sin PCI, el adaptador usa **Web Checkout** (alojado) para el link. Reintegros y webhooks sí están documentados (revisado el 11/12 con navegador). Para **Point y QR**, Getnet tiene «Integrated POS» (sección 3.3). Antes de implementar hacen falta credenciales de sandbox, que da su equipo de integración.
 2. **Mobbex no firma sus webhooks.** Por eso, para todas las pasarelas, **el cuerpo del webhook nunca se toma como verdad**: solo dispara una consulta a la API de la pasarela con las credenciales del suscriptor. Para Mobbex, además, la URL lleva un token secreto (sección 10).
 3. **Mobbex no tiene clave de idempotencia**, pero rechaza dos pagos con la misma `reference`. Se usa el id del cobro como `reference` (sección 8).
 4. **Getnet trabaja en centavos.** Los importes se convierten dentro del adaptador; el resto del sistema solo ve decimales con moneda.
@@ -189,13 +189,13 @@ Valores iniciales:
 
 | Capacidad | Mercado Pago | Mobbex | Getnet |
 |---|---|---|---|
-| modos | checkout, token, qr, point | checkout, qr, point; token **no** sin PCI | checkout, token, point: A CONFIRMAR |
-| dispositivos.gestion | sí (sucursales, cajas, terminales) | no: los puntos de venta se dan de alta en la consola de Mobbex | A CONFIRMAR |
+| modos | checkout, token, qr, point | checkout, qr, point; token **no** sin PCI | checkout (Web Checkout), qr y point (Integrated POS en la nube); token A CONFIRMAR |
+| dispositivos.gestion | sí (sucursales, cajas, terminales) | no: los puntos de venta se dan de alta en la consola de Mobbex | no documentado: la terminal se registra con Getnet |
 | captura diferida / parcial | sí / sí [SUPUESTO parcial] | sí (solo crédito) / sí | sí / sí |
 | vence en días | 7 [SUPUESTO] | 15 | A CONFIRMAR |
-| reintegro parcial | sí, varios | sí; **no el mismo día** | A CONFIRMAR |
+| reintegro parcial | sí, varios | sí; **no el mismo día** | sí, varios; **no el mismo día** (antes del corte solo anulación total) |
 | requierePagador | — | email, nombre, documento | A CONFIRMAR |
-| webhookFirmado | sí | no | A CONFIRMAR |
+| webhookFirmado | sí | no | no (Basic con credenciales nuestras) |
 | conexionConUnClic | sí (OAuth) | sí (Dev Connect) | no |
 
 La API pública expone estas capacidades (`GET /api/v1/pasarelas`) para que el integrador sepa de antemano qué puede pedir.
@@ -230,7 +230,13 @@ En Mercado Pago, la orden (`ORD…`) y el pago que contiene tienen ids distintos
 - **Tarjeta tokenizada:** la tokenización de Mobbex recibe los datos de la tarjeta en nuestro servidor (`POST /p/sources/token`) y exige PCI DSS y pedir habilitación. Como el orquestador no toca datos de tarjeta, el modo `token` queda **deshabilitado** en Mobbex; para tarjeta se usa el checkout (también embebible en la página del suscriptor).
 - `capacidades()` de Mobbex: `dispositivos: { qr: true, point: true, gestion: false }`, y `reintegro` depende del medio: la API responde 422 `operacion_no_soportada` para pagos con QR interoperable, efectivo, Debin o Pix.
 
-**Getnet**: la documentación tiene una sección «In-Store Payments» y la API regional menciona consultar, cancelar y reintegrar transacciones de terminal, pero el portal se arma con JavaScript y no pude leer esas páginas [A CONFIRMAR]. Hasta revisarlo, Getnet declara `dispositivos: { qr: false, point: false, gestion: false }` y la API responde 422 `operacion_no_soportada` con un mensaje que nombra las pasarelas que sí lo admiten.
+**Getnet** [VERIFICADO el 11/12 en docs.globalgetnet.com, «In-Store Payments > Integrated POS»]:
+- **No es una API REST**: es una librería (.NET, Kotlin y **JavaScript/TypeScript**) que habla con una app («Connector App») instalada en la terminal. Tiene modo local (USB o HTTP en la misma red) y modo **Cloud2Cloud** (`CreateCloud`), en el que el servidor manda los comandos a la nube de Getnet y esta los pasa a la terminal. Para el orquestador sirve solo Cloud2Cloud, que está disponible en la librería de JavaScript/TypeScript.
+- Operaciones: `Sale` con `SaleType: Card` o `QrCode` (el QR lo muestra la terminal), `PreAuth`, `Refund` (total o parcial, hasta 365 días, se ejecuta en la terminal), `Cancel` (aborta lo que esté en curso), `CheckStatus` por `CallerId` (consulta la plataforma de Getnet, no la terminal; últimas 72 h). Importes en centavos.
+- **Una operación por vez por conexión, y la respuesta llega cuando la terminal termina.** Por eso el adaptador de Getnet no espera dentro del pedido HTTP: `crearCobro` encola la venta en una tarea en segundo plano, devuelve el cobro `pendiente` con `CallerId = cobros.id`, y el resultado entra como evento (y por webhook o `CheckStatus` si la conexión se corta).
+- La página de configuración de Cloud2Cloud (credenciales, cómo se registra la terminal) **no está publicada** («Documentation not found or not published»). [A CONFIRMAR CON GETNET]
+- QR fuera de una terminal (QR impreso o en pantalla del suscriptor) no aparece para Argentina.
+- `capacidades()` de Getnet: `dispositivos: { qr: true, point: true, gestion: false }`, con QR solo en terminal. Hasta tener sandbox y la configuración de Cloud2Cloud, el registro la deja deshabilitada (`PASARELAS_HABILITADAS`).
 
 ---
 
@@ -299,16 +305,18 @@ en_disputa → aprobado | reintegrado | contracargo
 
 [A CONFIRMAR] Mobbex dice que tras un reintegro parcial el webhook vuelve con 200; el importe reintegrado se toma de los `childs` de la operación o del código 605 en la consulta. Validar en pruebas.
 
-**Getnet** [A CONFIRMAR: la documentación pública solo muestra `AUTHORIZED` y `CAPTURED`]:
+**Getnet** [VERIFICADO 11/12: los valores salen de sus notificaciones y webhooks; `CONFIRMED` y `EXPIRED` según esa documentación]:
 
 | Original | Unificado |
 |---|---|
 | `PENDING` | `pendiente` |
 | `AUTHORIZED` | `autorizado` |
-| `APPROVED`, `CAPTURED` | `aprobado` |
+| `APPROVED`, `CAPTURED`, `CONFIRMED` | `aprobado` |
 | `DENIED`, `ERROR`, `FAILED` | `rechazado` |
 | `CANCELED`, `CANCELLED` | `cancelado` o `reintegrado` según estuviera cobrado |
-| `REFUNDED` | `reintegrado` |
+| `REFUNDED` | `reintegrado` (o `reintegro_parcial` si el importe reintegrado es menor) |
+| `EXPIRED`, `REVERSED` | `cancelado` |
+| evento `CHARGEBACK_NEEDS_RESPONSE` | `en_disputa` |
 
 Un código desconocido no rompe: se traduce a `pendiente`, se guarda el original y el evento queda con `estadoDesconocido: true` para revisarlo.
 
@@ -369,7 +377,7 @@ Contenido de `datosCifrados` por pasarela:
 |---|---|
 | Mercado Pago | `accessToken`, `publicKey?`, `refreshToken?` y `venceEn?` (si vino por OAuth), `secretoWebhook` |
 | Mobbex | `accessToken`; `apiKey` solo si el suscriptor usa su propia aplicación. Con Dev Connect la `x-api-key` es la del orquestador (`MOBBEX_API_KEY` en `.env`) |
-| Getnet | `clientId`, `clientSecret`, `sellerId` |
+| Getnet | `clientId`, `clientSecret`, `sellerId`; además `usuarioWebhook` y `claveWebhook`, generados por nosotros para la autenticación Basic de sus webhooks |
 
 **`cobros`**: la proyección del estado actual.
 - `id` (UUID; también es la referencia externa), `suscriptorId`, `credencialId`, `pasarela`, `ambiente`
@@ -452,12 +460,12 @@ Reglas:
 
 ## 10. Webhooks entrantes
 
-URL: `/api/v1/webhooks/<pasarela>/<tokenWebhook>`. El token identifica la credencial (y con ella suscriptor, pasarela y ambiente). Es lo que se configura en la pasarela: en Mercado Pago como `notification_url` de cada preferencia o pago, en Mobbex como `webhook` de cada checkout, en Getnet [A CONFIRMAR] donde lo permita.
+URL: `/api/v1/webhooks/<pasarela>/<tokenWebhook>`. El token identifica la credencial (y con ella suscriptor, pasarela y ambiente). Es lo que se configura en la pasarela: en Mercado Pago como `notification_url` de cada preferencia o pago, en Mobbex como `webhook` de cada checkout, en Getnet como `url` de la suscripción que el adaptador crea con su API de gestión de webhooks al cargar las credenciales, con autenticación Basic (usuario y clave generados por nosotros para esa credencial, guardados cifrados).
 
 Recepción (rápida, sin llamar a la pasarela):
 1. `tenant.sistema()`: se busca la credencial por el hash del token. Si no existe, 404 sin detalle.
 2. Se guarda en `webhooks_entrantes` (si el hash del cuerpo ya existe, se responde 200 y no se hace nada más).
-3. `validarWebhook(cred, pedidoHttp)`: Mercado Pago verifica `x-signature` con el `secretoWebhook`; si falla, se guarda `firmaValida: false`, se responde 401 y no se procesa. Mobbex no tiene firma: la protección es el token secreto de la URL y la consulta posterior.
+3. `validarWebhook(cred, pedidoHttp)`: Mercado Pago verifica `x-signature` con el `secretoWebhook`; si falla, se guarda `firmaValida: false`, se responde 401 y no se procesa. Mobbex no tiene firma: la protección es el token secreto de la URL y la consulta posterior. Getnet manda `Authorization: Basic` con las credenciales que le dimos; se comparan en tiempo constante. Getnet espera **204**, no 200.
 4. Se responde 200 (Mercado Pago espera la respuesta como máximo 22 segundos).
 
 Procesamiento (tarea en segundo plano, ver 12):
@@ -538,11 +546,10 @@ La definición final va a `docs/openapi.yaml` cuando se implemente; esto fija la
 
 ## 15. Preguntas abiertas
 
-1. **Getnet:** pedir al comercial acceso al sandbox de la API regional y la documentación de Web Checkout, reintegros, estados y webhooks para Argentina. ¿El orquestador puede operar con credenciales de cada comercio sin homologar cada uno por separado?
+1. **Getnet:** pedir al equipo de integración credenciales de sandbox (API regional y Web Checkout) y la configuración de Integrated POS Cloud2Cloud, que no está publicada. ¿El orquestador puede operar con las credenciales de cada comercio sin homologar cada uno por separado? Los webhooks no funcionan en sandbox: ¿cómo se prueban?
 2. **Mobbex:** ¿el orquestador se registra como aplicación propia para usar Dev Connect (una sola `x-api-key`), o cada suscriptor carga la suya? Se recomienda Dev Connect.
 3. ¿Monedas distintas de ARS en el corto plazo? Hoy el diseño las admite pero solo se habilita ARS.
 4. **Mobbex:** ¿cómo se asigna un importe a un QR estático de un punto de venta por API? ¿Hay endpoint para listar los puntos de venta? ¿El checkout embebido alcanza como "tarjeta" o hace falta otra vía sin PCI?
-5. **Getnet:** revisar «In-Store Payments» en su portal (requiere navegador) o pedírselo al comercial.
 
 _Resuelto el 10/12: link, tarjeta, QR y Point desde el inicio. Mercado Pago usa Orders para tarjeta, QR y Point, y Checkout Pro para link._
 
@@ -569,3 +576,7 @@ _Resuelto el 10/12: link, tarjeta, QR y Point desde el inicio. Mercado Pago usa 
 - Getnet, autenticación de la API regional: https://docs.globalgetnet.com/es/products/online-payments/regional-api?doc=first-step-authentication
 - Getnet, pago preautorizado y captura: https://docs.globalgetnet.com/en/products/online-payments/regional-api?doc=create-pre-authorized-payment
 - Getnet, Web Checkout: https://docs.globalgetnet.com/en/products/online-payments/web-checkout
+- Getnet, reintegros y anulaciones: https://docs.globalgetnet.com/en/products/online-payments/regional-api?doc=refund-payment
+- Getnet, cómo funcionan los webhooks: https://docs.globalgetnet.com/en/products/online-payments/regional-api?doc=webhook-how-it-works
+- Getnet, notificaciones por callback: https://docs.globalgetnet.com/en/products/online-payments/regional-api?doc=api-ref-webhooks-and-notifications
+- Getnet, Integrated POS: https://docs.globalgetnet.com/es/products/in-store-payments/integrated-pos (guías de modelos de conexión, inicio rápido, QR, reintegro, consulta de estado, cancelación y referencia de métodos)
