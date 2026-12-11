@@ -104,7 +104,7 @@ Igual que gestión de bienes: al iniciar se crean las tablas faltantes y se apli
 Se propone el mismo circuito de gestión de bienes (`docs/CI-CD.md` de ese repo): tests en cada push y PR; push a `main` con tests OK → QA y tag de versión; «Deploy a producción» manual por versión con tag, con respaldo de la base antes y vuelta atrás automática si falla.
 **Despliegues (decisión del 10/12):** dos instalaciones.
 - **KEMASRV**: el servidor actual de gestión de bienes (Windows, runner self-hosted, servicio con NSSM, `D:\DEPLOY`). Se reutilizan los scripts de despliegue de ese repo.
-- **Servidor nuevo** (en preparación): pendiente confirmar sistema operativo y si tendrá su propio runner. El flujo de «Deploy a producción» elige el destino, igual que hoy elige entre ambientes en gestión de bienes.
+- **Servidor nuevo** (en preparación): también Windows. Se prepara igual que KEMASRV (`preparar-servidor.ps1` de gestión de bienes: NSSM, carpetas, permisos y su propio runner self-hosted, con una etiqueta distinta para elegirlo). El flujo de «Deploy a producción» elige el destino, igual que hoy elige entre ambientes en gestión de bienes.
 - Cada instalación tiene su propio `.env`, su propia base y su propia `CLAVE_CIFRADO`.
 
 ## 11. Preguntas abiertas
