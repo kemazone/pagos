@@ -26,7 +26,7 @@ Toma el stack, la arquitectura, la forma de trabajo y la guía de interfaz del p
 Con el servidor andando, el panel está en `http://localhost:3100/panel/` (la raíz `/` lleva ahí). El superadministrador entra con el usuario creado con `npm run crear-superadmin` y da de alta cada suscriptor con su primer administrador; ese administrador suma al resto de su equipo.
 
 Para cada suscripción:
-- **Pasarelas:** estado de cada una por ambiente, conexión con un clic (Mercado Pago) o carga de credenciales a mano, prueba de la conexión, URL de notificaciones para copiar, desconexión, y sucursales, cajas y terminales (QR y Point).
+- **Pasarelas:** estado de cada una por ambiente, conexión con un clic (Mercado Pago y Mobbex) o carga de credenciales a mano, prueba de la conexión, URL de notificaciones para copiar, desconexión, y sucursales, cajas y terminales (QR y Point).
 - **API keys:** crear (la clave se muestra una sola vez), listar y revocar.
 - **Equipo:** quién entra al panel y con qué rol (administrador u operador); sumar, cambiar el rol, desactivar y reactivar.
 - **Mi suscripción:** nombre, CUIT y estado.
@@ -65,7 +65,7 @@ Los pasos que faltan del ejemplo de punta a punta (cobrar → recibir el webhook
 
 ## Versiones
 
-### 0.4.0: plataforma (alta de suscriptores), equipo, mi suscripción y cambio de clave
+### 0.4.1: plataforma (alta de suscriptores), equipo, mi suscripción y cambio de clave
 El alta de suscriptores pasa de la consola al panel, como decidió Kema el 11/12: solo la hace la plataforma, sin autoregistro ni planes.
 - **Superadministrador:** `npm run crear-superadmin` crea (o marca) el usuario de la plataforma. Si no trabaja en ninguna suscripción, al entrar recibe la *sesión de la plataforma* (`suscriptor: null`), que solo sirve para la plataforma, `/yo` y las sesiones; cualquier otra ruta responde `403 sesion_de_plataforma`. Si además trabaja en alguna suscripción, entra a ella y ve la sección Plataforma en el menú; `POST /sesiones/cambio` con `{ plataforma: true }` pasa a la sesión de la plataforma.
 - **`/plataforma/suscriptores`** (solo superadministradores, desde el panel): listar (con administradores y cantidad de personas, nunca datos de negocio), ver, dar de alta con el primer administrador, cambiar nombre o CUIT, habilitar y deshabilitar. Deshabilitar corta en el acto las API keys y las sesiones del suscriptor, sin borrar nada. Si el usuario del administrador ya existe, se lo suma y entra con su clave de siempre. Si un dato está mal, no se crea nada.
@@ -76,8 +76,19 @@ El alta de suscriptores pasa de la consola al panel, como decidió Kema el 11/12
 - `docs/openapi.yaml`: las rutas nuevas, y cuatro descripciones con «:» entre comillas, que hacían que el YAML no fuera válido para otras herramientas.
 - Pendiente: que la plataforma pueda restablecer la clave de un administrador que la perdió, y una búsqueda por nombre cuando haya muchos suscriptores.
 
+### 0.4.0: adaptador de Mobbex
+Segunda pasarela, con el mismo contrato que Mercado Pago (`docs/INTERFAZ-PASARELAS.md`). Aparece sola en `GET /pasarelas` y en el panel.
+- **Conexión con un clic (Dev Connect):** «Conectar con Mobbex» en el panel pide la conexión a Mobbex, el comercio la aprueba en su cuenta y se guardan su access token (cifrado), su CUIT y su nombre. Hace falta registrar la aplicación del orquestador en Mobbex y configurar `MOBBEX_API_KEY` y `MOBBEX_CONNECT_REDIRECT_URI`. Sin eso, o si el suscriptor usa su propia aplicación, se carga el access token (y la API key propia) a mano.
+- **Medios:** link de pago (checkout alojado, también embebible), QR dinámico interoperable (vence a los 10 minutos) y cobro en terminal (POS en modo esclavo; el id de la terminal se carga a mano porque Mobbex no permite listarlas). No hay tarjeta tokenizada: la tokenización de Mobbex recibe la tarjeta en nuestro servidor y exige PCI.
+- **Dos pasos** (solo crédito): autorizar con el checkout o la terminal y capturar total o parcial dentro de los 15 días corridos.
+- **Reintegros:** total (el mismo día es una anulación, 601) y parcial desde el día siguiente; el adaptador rechaza antes de llamar los parciales del mismo día y los pagos que Mobbex no reintegra por API (QR interoperable, efectivo, Debin, Pix, Binance).
+- **Sin clave de idempotencia en Mobbex:** la `reference` de cada operación es el id del cobro, y Mobbex no admite dos operaciones pagadas con la misma.
+- **Webhooks sin firma:** la URL lleva el token secreto de la credencial y el aviso solo dispara la consulta de la operación. La entrada de webhooks acepta también cuerpos de formulario.
+- `POST /pasarelas/{pasarela}/oauth` sirve para las dos pasarelas (la URL de Mobbex se pide por API, por eso ahora es asíncrona). Un token cargado a mano borra los datos de la conexión anterior.
+- A confirmar en el ambiente de prueba de Mobbex: la forma de la respuesta del QR dinámico, que Mobbex conserve el `state` en la dirección de regreso de Dev Connect y cómo informa el importe de un reintegro parcial.
+
 ### 0.3.0: panel web (ingreso, pasarelas y API keys)
-Primera parte del panel del suscriptor, para configurar sin usar curl. El alta de suscriptores seguía siendo por consola (`npm run crear-suscriptor`); su pantalla llegó en la 0.4.0.
+Primera parte del panel del suscriptor, para configurar sin usar curl. El alta de suscriptores seguía siendo por consola (`npm run crear-suscriptor`); su pantalla llegó en la 0.4.1.
 - **Panel en `/panel/`** (mismo servidor y despliegue que la API), con cabeceras de seguridad: CSP sin código en línea, no se puede incrustar en otro sitio, `nosniff`, sin `Referer`.
 - **Sesión en cookie HttpOnly** para el panel: con `Pagos-Panel: 1`, `POST /sesiones` deja el JWT en la cookie `pagos_sesion` (SameSite=Strict, Secure detrás de HTTPS) en lugar de devolverlo; la cookie solo vale con ese encabezado. Así un script inyectado no puede leer la sesión y otro sitio no puede usarla. Las integraciones siguen igual, con `Authorization: Bearer`.
 - **`POST /sesiones/cambio`** (pasar a otro suscriptor sin volver a escribir la clave) y **`DELETE /sesiones`** (cerrar sesión).
