@@ -44,13 +44,14 @@ docs/
 Se reutiliza `src/tenant.js` de gestión de bienes, con **suscriptor** en lugar de empresa:
 - Toda lectura, conteo, modificación o borrado se limita al suscriptor del pedido; toda alta se sella con él; no se puede cambiar el suscriptor de un registro; las claves foráneas apuntan a registros del mismo suscriptor.
 - Sin contexto de suscriptor, la operación **falla** (no devuelve todo). Webhooks entrantes, migraciones y tareas programadas usan `tenant.sistema()` y resuelven el suscriptor explícitamente.
-- Superadministrador de la plataforma: habilita o deshabilita suscriptores, no ve sus datos de negocio.
+- Superadministrador de la plataforma (`Usuario.esSuperAdmin`, se crea con `npm run crear-superadmin`): da de alta, edita, habilita o deshabilita suscriptores desde el panel (`/plataforma/suscriptores`, que corre como sistema y filtra explícitamente); ve quiénes los administran, no sus datos de negocio. Si no trabaja en ninguna suscripción, su sesión no tiene suscriptor (*sesión de la plataforma*) y solo sirve para la plataforma.
 
 ## 4. Autenticación
 
 | Quién | Cómo |
 |---|---|
 | Personas en el panel | Usuario y clave → JWT con el suscriptor activo (igual que gestión de bienes). Roles y permisos por pantalla y por entidad. El panel web (`/panel/`) recibe el JWT en una **cookie HttpOnly, SameSite=Strict** (`pagos_sesion`, solo para `/api/v1`), que solo se acepta con el encabezado `Pagos-Panel: 1` (defensa contra CSRF); el JavaScript del panel nunca ve el token. Límite de intentos fallidos de ingreso por usuario y por dirección. |
+| Plataforma (superadministradores) | Mismo ingreso del panel. Las rutas `/plataforma` exigen un usuario superadministrador, sea cual sea el suscriptor de la sesión; sin suscripciones, la sesión no tiene suscriptor y el resto de la API responde `403 sesion_de_plataforma`. |
 | Sistemas del suscriptor (integraciones) | **API key** por suscriptor y ambiente (prueba / producción), en el encabezado `Authorization: Bearer <clave>`. Formato `op_prueba_…` / `op_produccion_…`. Se guarda solo el hash; se muestra completa una única vez al crearla; se revoca sin borrarla (rotar = crear otra y revocar la vieja). Solo un usuario ADMIN la administra desde el panel. |
 
 ## 5. Pasarelas: un adaptador por pasarela

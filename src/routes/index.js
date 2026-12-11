@@ -23,14 +23,18 @@ function v1({ limite = libre, intentos } = {}) {
   r.use('/webhooks', require('./webhooks').router); // de las pasarelas: el token de la URL identifica la credencial
   r.get('/pasarelas/:pasarela/oauth/regreso', require('./pasarelas').regresoOAuth); // vuelta del navegador desde la pasarela
   // Con credencial: desde acá todo corre en el contexto del suscriptor
-  r.get('/yo', autenticar(), limite, asincrono(async (req, res) => {
-    const a = req.auth, s = await E.Suscriptor.findByPk(a.suscriptorId);
+  r.get('/yo', autenticar({ sinSuscriptor: true }), limite, asincrono(async (req, res) => {
+    const a = req.auth, s = a.suscriptorId ? await E.Suscriptor.findByPk(a.suscriptorId) : null;
     if (a.tipo === 'apikey') return res.json({ tipo: a.tipo, suscriptor: { id: s.id, nombre: s.nombre }, ambiente: a.ambiente });
     const u = await tenant.sistema(() => E.Usuario.findByPk(a.usuarioId));
-    res.json({ tipo: a.tipo, suscriptor: { id: s.id, nombre: s.nombre }, usuarioId: a.usuarioId, rol: a.rol,
-      usuario: { id: u.id, usuario: u.usuario, nombre: u.nombre }, suscriptores: await suscriptoresDe(a.usuarioId) });
+    res.json({ tipo: a.tipo, suscriptor: s ? { id: s.id, nombre: s.nombre } : null, usuarioId: a.usuarioId, rol: a.rol,
+      usuario: { id: u.id, usuario: u.usuario, nombre: u.nombre }, suscriptores: await suscriptoresDe(a.usuarioId),
+      ...(a.esSuperAdmin ? { esSuperAdmin: true, plataforma: !s } : {}) });
   }));
   r.use('/api-keys', autenticar({ soloPanel: true }), limite, require('./apikeys'));
+  r.use('/usuarios', autenticar({ soloPanel: true }), limite, require('./usuarios'));
+  r.use('/suscriptor', autenticar({ soloPanel: true }), limite, require('./suscriptor'));
+  r.use('/plataforma', autenticar({ plataforma: true }), limite, require('./plataforma'));
   r.use('/pasarelas', autenticar(), limite, require('./pasarelas').router);
   r.use(noEncontrado);
   return r;

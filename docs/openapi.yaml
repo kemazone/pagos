@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Orquestador de pagos
-  version: 0.4.0
+  version: 0.4.1
   description: |
     API unificada para operar con varias pasarelas de pago (Mercado Pago, Mobbex, Getnet) usando las credenciales de cada suscriptor.
     Normas de diseño: docs/GUIA-API.md. Todos los errores siguen el formato único `Error`.
@@ -13,12 +13,18 @@ info:
     **Panel web** (`/panel/`): con el encabezado `Pagos-Panel: 1`, `POST /sesiones` no devuelve el token sino que lo deja
     en la cookie `pagos_sesion` (HttpOnly, SameSite=Strict, Path=/api/v1, Secure detrás de HTTPS). La cookie solo se acepta
     en pedidos que traen `Pagos-Panel: 1` y nunca reemplaza a un `Authorization` presente.
+
+    **Plataforma:** un usuario superadministrador (se crea con `npm run crear-superadmin`) da de alta, edita, habilita y
+    deshabilita suscriptores en `/plataforma/suscriptores`, desde el panel. Si no trabaja en ninguna suscripción, `POST /sesiones`
+    le da la *sesión de la plataforma* (`suscriptor: null`, `plataforma: true`), que solo sirve para `/plataforma`, `/yo` y `/sesiones`.
 servers:
   - url: /api/v1
 tags:
   - name: Servicio
   - name: Sesiones
   - name: API keys
+  - name: Equipo
+  - name: Plataforma
   - name: Pasarelas
   - name: Webhooks
 security:
@@ -47,7 +53,7 @@ paths:
     post:
       tags: [Sesiones]
       summary: Iniciar sesión en el panel
-      description: Devuelve un token (JWT) para operar en un suscriptor. Si el usuario pertenece a varios y no se indica `suscriptorId`, responde 409 con las opciones. Con `Pagos-Panel: 1` el token no va en el cuerpo sino en la cookie de sesión del panel.
+      description: 'Devuelve un token (JWT) para operar en un suscriptor. Si el usuario pertenece a varios y no se indica `suscriptorId`, responde 409 con las opciones. Con `Pagos-Panel: 1` el token no va en el cuerpo sino en la cookie de sesión del panel.'
       security: []
       requestBody:
         required: true
@@ -105,17 +111,19 @@ paths:
     post:
       tags: [Sesiones]
       summary: Pasar a otro suscriptor del mismo usuario
-      description: Solo con sesión del panel. Emite una sesión nueva para el suscriptor indicado (en la cookie si el pedido trae `Pagos-Panel: 1`; si no, en `token`).
+      description: 'Solo con sesión del panel. Emite una sesión nueva para el suscriptor indicado (en la cookie si el pedido trae `Pagos-Panel: 1`; si no, en `token`). Un superadministrador puede pasar a la sesión de la plataforma con `plataforma: true`, y desde ella volver a una suscripción.'
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [suscriptorId]
               properties:
                 suscriptorId: { type: integer }
-            example: { suscriptorId: 2 }
+                plataforma: { type: boolean, description: 'true: pasar a la sesión de la plataforma (solo superadministradores)' }
+            examples:
+                suscriptor: { value: { suscriptorId: 2 } }
+                plataforma: { value: { plataforma: true } }
       responses:
         '200':
           description: Sesión en el otro suscriptor
@@ -133,6 +141,44 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
               example: { error: { codigo: sin_acceso_al_suscriptor, mensaje: 'No tenés acceso a ese suscriptor: elegí uno de «opciones».', campo: suscriptorId, opciones: [{ id: 1, nombre: Comercio SA, rol: ADMIN }] } }
+  /sesiones/clave:
+    post:
+      tags: [Sesiones]
+      summary: Cambiar la clave propia
+      description: Solo con sesión del panel (también la de la plataforma). Pide la clave actual; los errores cuentan en el límite de intentos de ingreso. Las sesiones ya abiertas siguen valiendo hasta que vencen.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [claveActual, claveNueva]
+              properties:
+                claveActual: { type: string }
+                claveNueva: { type: string, minLength: 10 }
+            example: { claveActual: una-clave-larga, claveNueva: otra-clave-mas-larga }
+      responses:
+        '200':
+          description: Clave cambiada
+          content:
+            application/json:
+              example: { cambiada: true }
+        '400':
+          description: Clave actual incorrecta, o clave nueva corta o igual a la actual
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { codigo: clave_actual_incorrecta, mensaje: 'La clave actual no es correcta. Escribila de nuevo; si no la recordás, pedile a un administrador que te ayude.', campo: claveActual } }
+        '401': { $ref: '#/components/responses/SinCredencial' }
+        '403': { $ref: '#/components/responses/SoloPanel' }
+        '429':
+          description: Demasiados intentos fallidos
+          headers:
+            Retry-After: { schema: { type: integer } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { codigo: demasiados_intentos, mensaje: Hubo demasiados intentos fallidos. Esperá 15 minuto(s) y reintentá. } }
   /yo:
     get:
       tags: [Sesiones]
@@ -146,6 +192,7 @@ paths:
               examples:
                 apiKey: { value: { tipo: apikey, suscriptor: { id: 1, nombre: Comercio SA }, ambiente: prueba } }
                 panel: { value: { tipo: usuario, suscriptor: { id: 1, nombre: Comercio SA }, usuarioId: 1, rol: ADMIN, usuario: { id: 1, usuario: admin@comercio, nombre: admin@comercio }, suscriptores: [{ id: 1, nombre: Comercio SA, rol: ADMIN }] } }
+                plataforma: { value: { tipo: usuario, suscriptor: null, usuarioId: 9, rol: null, usuario: { id: 9, usuario: plataforma@empresa, nombre: Mesa de ayuda }, suscriptores: [], esSuperAdmin: true, plataforma: true } }
         '401': { $ref: '#/components/responses/SinCredencial' }
         '403': { $ref: '#/components/responses/SuscriptorDeshabilitado' }
         '429': { $ref: '#/components/responses/DemasiadosPedidos' }
@@ -217,6 +264,304 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
               example: { error: { codigo: api_key_inexistente, mensaje: No existe esa API key. Revisá el id en GET /api/v1/api-keys. } }
+  /usuarios:
+    get:
+      tags: [Equipo]
+      summary: Listar el equipo de la suscripción
+      description: Solo con sesión del panel. Las personas que entran al panel de esta suscripción, con su rol. `vos` marca a quien consulta; `bloqueado`, a quien tiene el usuario desactivado en toda la plataforma.
+      parameters:
+        - { $ref: '#/components/parameters/limite' }
+        - { $ref: '#/components/parameters/cursor' }
+      responses:
+        '200':
+          description: Una página del equipo
+          content:
+            application/json:
+              example: { datos: [{ id: 1, usuario: admin@comercio, nombre: Ana, rol: ADMIN, activo: true, desde: '2026-12-10T21:00:00.000Z', vos: true }, { id: 7, usuario: dani@comercio, nombre: Dani, rol: OPERADOR, activo: true, desde: '2026-12-11T12:00:00.000Z', vos: false }], siguiente: null }
+        '401': { $ref: '#/components/responses/SinCredencial' }
+        '403': { $ref: '#/components/responses/SoloPanel' }
+    post:
+      tags: [Equipo]
+      summary: Sumar a una persona al equipo
+      description: Solo un ADMIN, desde el panel. Si el usuario ya existe (trabaja en otra suscripción), se lo suma sin clave y entra con la suya (`existente`). Si es nuevo, `clave` es su clave inicial (mínimo 10 caracteres).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [usuario, rol]
+              properties:
+                usuario: { type: string, maxLength: 100, description: Sin espacios; por ejemplo, el correo }
+                nombre: { type: string, maxLength: 100 }
+                rol: { type: string, enum: [ADMIN, OPERADOR] }
+                clave: { type: string, minLength: 10, description: Solo para un usuario nuevo }
+            example: { usuario: dani@comercio, nombre: Dani, rol: OPERADOR, clave: una-clave-inicial }
+      responses:
+        '201':
+          description: Sumada al equipo
+          content:
+            application/json:
+              example: { id: 7, usuario: dani@comercio, nombre: Dani, rol: OPERADOR, activo: true, desde: '2026-12-11T12:00:00.000Z', vos: false, existente: false }
+        '400':
+          description: Dato inválido
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { codigo: rol_invalido, mensaje: '«rol» debe ser ADMIN (administra todo, incluidas pasarelas y API keys) u OPERADOR (consulta y opera cobros).', campo: rol } }
+        '401': { $ref: '#/components/responses/SinCredencial' }
+        '403': { $ref: '#/components/responses/SoloPanel' }
+        '409':
+          description: Ya está en el equipo
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { codigo: ya_es_del_equipo, mensaje: '«dani@comercio» ya está en tu equipo.', campo: usuario } }
+  /usuarios/{id}:
+    patch:
+      tags: [Equipo]
+      summary: Cambiar el rol, desactivar o reactivar
+      description: Solo un ADMIN, desde el panel. No sobre uno mismo (así siempre queda un administrador activo). Desactivar no borra; la persona deja de entrar a esta suscripción en el acto.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                rol: { type: string, enum: [ADMIN, OPERADOR] }
+                activo: { type: boolean }
+            example: { activo: false }
+      responses:
+        '200':
+          description: Persona actualizada
+          content:
+            application/json:
+              example: { id: 7, usuario: dani@comercio, nombre: Dani, rol: OPERADOR, activo: false, desde: '2026-12-11T12:00:00.000Z', vos: false }
+        '400':
+          description: Dato inválido o sin cambios
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { codigo: sin_cambios, mensaje: 'No hay nada para cambiar: enviá «rol» o «activo».' } }
+        '401': { $ref: '#/components/responses/SinCredencial' }
+        '403': { $ref: '#/components/responses/SoloPanel' }
+        '404':
+          description: No está en el equipo (o es de otra suscripción)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { codigo: usuario_inexistente, mensaje: 'Esa persona no está en tu equipo. Revisá el id en GET /api/v1/usuarios.' } }
+        '409':
+          description: Sobre uno mismo
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { codigo: sobre_vos_mismo, mensaje: 'No podés cambiar tu propio rol ni desactivarte: pedíselo a otro administrador de la suscripción.' } }
+  /suscriptor:
+    get:
+      tags: [Equipo]
+      summary: Datos de la propia suscripción
+      description: Solo con sesión del panel.
+      responses:
+        '200':
+          description: La suscripción de la sesión
+          content:
+            application/json:
+              example: { id: 1, nombre: Comercio SA, cuit: 30-71234567-1, activo: true, creadoEn: '2026-12-10T21:00:00.000Z' }
+        '401': { $ref: '#/components/responses/SinCredencial' }
+        '403': { $ref: '#/components/responses/SoloPanel' }
+    patch:
+      tags: [Equipo]
+      summary: Cambiar el nombre o el CUIT de la suscripción
+      description: Solo un ADMIN, desde el panel. El CUIT se valida con su dígito verificador y se guarda como 30-12345678-9; vacío lo quita. Habilitar o deshabilitar es de la plataforma.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                nombre: { type: string, maxLength: 100 }
+                cuit: { type: string, nullable: true }
+            example: { nombre: Comercio SA, cuit: 30-71234567-1 }
+      responses:
+        '200':
+          description: Datos actualizados
+          content:
+            application/json:
+              example: { id: 1, nombre: Comercio SA, cuit: 30-71234567-1, activo: true, creadoEn: '2026-12-10T21:00:00.000Z' }
+        '400':
+          description: Dato inválido
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { codigo: cuit_invalido, mensaje: 'El CUIT no es válido: son 11 números (por ejemplo, 30-71234567-1). Revisá que no falte ni sobre ningún dígito.', campo: cuit } }
+        '401': { $ref: '#/components/responses/SinCredencial' }
+        '403': { $ref: '#/components/responses/SoloPanel' }
+        '409':
+          description: CUIT de otra suscripción
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { codigo: cuit_duplicado, mensaje: 'El CUIT 30-71234567-1 ya está registrado en otra suscripción. Revisá el número o comunicate con la plataforma.', campo: cuit } }
+  /plataforma/suscriptores:
+    get:
+      tags: [Plataforma]
+      summary: Listar los suscriptores
+      description: Solo superadministradores, desde el panel. Cada suscriptor con sus administradores activos y la cantidad de personas de su equipo; nunca sus datos de negocio.
+      parameters:
+        - { $ref: '#/components/parameters/limite' }
+        - { $ref: '#/components/parameters/cursor' }
+        - { name: activo, in: query, schema: { type: boolean }, description: 'true: solo habilitados; false: solo deshabilitados' }
+      responses:
+        '200':
+          description: Una página de suscriptores
+          content:
+            application/json:
+              example: { datos: [{ id: 2, nombre: Nuevo SRL, cuit: 30-71234567-1, activo: true, creadoEn: '2026-12-11T12:00:00.000Z', administradores: [{ id: 5, usuario: carla@nuevo, nombre: Carla }], usuarios: 1 }], siguiente: null }
+        '401': { $ref: '#/components/responses/SinCredencial' }
+        '403': { $ref: '#/components/responses/SoloPlataforma' }
+    post:
+      tags: [Plataforma]
+      summary: Dar de alta un suscriptor con su primer administrador
+      description: Solo superadministradores. Si el usuario del administrador ya existe, se lo suma como ADMIN y entra con su clave de siempre (`administrador.existente`); si es nuevo, `administrador.clave` es su clave inicial (mínimo 10 caracteres). Si algún dato está mal no se crea nada.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [nombre, administrador]
+              properties:
+                nombre: { type: string, maxLength: 100 }
+                cuit: { type: string, description: 'Opcional; se valida el dígito verificador' }
+                administrador:
+                  type: object
+                  required: [usuario]
+                  properties:
+                    usuario: { type: string, maxLength: 100 }
+                    nombre: { type: string, maxLength: 100 }
+                    clave: { type: string, minLength: 10 }
+            example: { nombre: Nuevo SRL, cuit: 30-71234567-1, administrador: { usuario: carla@nuevo, nombre: Carla, clave: una-clave-inicial } }
+      responses:
+        '201':
+          description: Suscriptor creado
+          content:
+            application/json:
+              example: { id: 2, nombre: Nuevo SRL, cuit: 30-71234567-1, activo: true, creadoEn: '2026-12-11T12:00:00.000Z', administradores: [{ id: 5, usuario: carla@nuevo, nombre: Carla }], usuarios: 1, administrador: { id: 5, usuario: carla@nuevo, nombre: Carla, existente: false } }
+        '400':
+          description: Dato inválido
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { codigo: dato_requerido, mensaje: 'Completá «Clave inicial».', campo: administrador.clave } }
+        '401': { $ref: '#/components/responses/SinCredencial' }
+        '403': { $ref: '#/components/responses/SoloPlataforma' }
+        '409':
+          description: CUIT repetido
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { codigo: cuit_duplicado, mensaje: 'Ya hay un suscriptor con el CUIT 30-71234567-1. Buscalo en la lista: si está deshabilitado, habilitalo en lugar de crear otro.', campo: cuit } }
+  /plataforma/suscriptores/{id}:
+    get:
+      tags: [Plataforma]
+      summary: Ver un suscriptor
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        '200':
+          description: El suscriptor
+          content:
+            application/json:
+              example: { id: 2, nombre: Nuevo SRL, cuit: 30-71234567-1, activo: true, creadoEn: '2026-12-11T12:00:00.000Z', administradores: [{ id: 5, usuario: carla@nuevo, nombre: Carla }], usuarios: 1 }
+        '401': { $ref: '#/components/responses/SinCredencial' }
+        '403': { $ref: '#/components/responses/SoloPlataforma' }
+        '404':
+          description: No existe
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { codigo: suscriptor_inexistente, mensaje: 'No existe ese suscriptor. Revisá el id en GET /api/v1/plataforma/suscriptores.' } }
+    patch:
+      tags: [Plataforma]
+      summary: Cambiar el nombre o el CUIT de un suscriptor
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                nombre: { type: string, maxLength: 100 }
+                cuit: { type: string, nullable: true }
+            example: { nombre: Nuevo SRL (Rosario) }
+      responses:
+        '200':
+          description: Suscriptor actualizado
+          content:
+            application/json:
+              example: { id: 2, nombre: Nuevo SRL, cuit: 30-71234567-1, activo: true, creadoEn: '2026-12-11T12:00:00.000Z', administradores: [{ id: 5, usuario: carla@nuevo, nombre: Carla }], usuarios: 1 }
+        '400':
+          description: Dato inválido o sin cambios
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { codigo: cuit_invalido, mensaje: 'El CUIT no es válido: son 11 números (por ejemplo, 30-71234567-1). Revisá que no falte ni sobre ningún dígito.', campo: cuit } }
+        '401': { $ref: '#/components/responses/SinCredencial' }
+        '403': { $ref: '#/components/responses/SoloPlataforma' }
+        '404':
+          description: No existe
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { codigo: suscriptor_inexistente, mensaje: 'No existe ese suscriptor. Revisá el id en GET /api/v1/plataforma/suscriptores.' } }
+  /plataforma/suscriptores/{id}/deshabilitar:
+    post:
+      tags: [Plataforma]
+      summary: Deshabilitar un suscriptor
+      description: Sus API keys y sesiones dejan de funcionar en el acto (403 suscriptor_deshabilitado). No se borra nada; se puede volver a habilitar.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        '200':
+          description: Suscriptor deshabilitado
+          content:
+            application/json:
+              example: { id: 2, nombre: Nuevo SRL, cuit: 30-71234567-1, activo: false, creadoEn: '2026-12-11T12:00:00.000Z', administradores: [{ id: 5, usuario: carla@nuevo, nombre: Carla }], usuarios: 1 }
+        '401': { $ref: '#/components/responses/SinCredencial' }
+        '403': { $ref: '#/components/responses/SoloPlataforma' }
+        '404':
+          description: No existe
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { codigo: suscriptor_inexistente, mensaje: 'No existe ese suscriptor. Revisá el id en GET /api/v1/plataforma/suscriptores.' } }
+  /plataforma/suscriptores/{id}/habilitar:
+    post:
+      tags: [Plataforma]
+      summary: Volver a habilitar un suscriptor
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        '200':
+          description: Suscriptor habilitado
+          content:
+            application/json:
+              example: { id: 2, nombre: Nuevo SRL, cuit: 30-71234567-1, activo: true, creadoEn: '2026-12-11T12:00:00.000Z', administradores: [{ id: 5, usuario: carla@nuevo, nombre: Carla }], usuarios: 1 }
+        '401': { $ref: '#/components/responses/SinCredencial' }
+        '403': { $ref: '#/components/responses/SoloPlataforma' }
+        '404':
+          description: No existe
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { codigo: suscriptor_inexistente, mensaje: 'No existe ese suscriptor. Revisá el id en GET /api/v1/plataforma/suscriptores.' } }
   /pasarelas:
     get:
       tags: [Pasarelas]
@@ -366,7 +711,7 @@ paths:
     get:
       tags: [Pasarelas]
       summary: Cajas de la cuenta (para cobrar con QR)
-      description: `caja` es lo que se indica en `qr.caja` al cobrar con QR; `qrImagen` es el QR fijo de la caja (para QR estático).
+      description: '`caja` es lo que se indica en `qr.caja` al cobrar con QR; `qrImagen` es el QR fijo de la caja (para QR estático).'
       parameters:
         - { $ref: '#/components/parameters/ambiente' }
         - { $ref: '#/components/parameters/pasarela' }
@@ -409,7 +754,7 @@ paths:
     get:
       tags: [Pasarelas]
       summary: Terminales Point de la cuenta
-      description: `id` es lo que se indica en `point.terminal` al cobrar con Point. Para recibir cobros, la terminal tiene que estar en modo `pdv`.
+      description: '`id` es lo que se indica en `point.terminal` al cobrar con Point. Para recibir cobros, la terminal tiene que estar en modo `pdv`.'
       parameters:
         - { $ref: '#/components/parameters/ambiente' }
         - { $ref: '#/components/parameters/pasarela' }
@@ -476,7 +821,7 @@ paths:
     get:
       tags: [Pasarelas]
       summary: Regreso desde la pasarela (lo usa el navegador)
-      description: Público. Canjea el código (Mercado Pago: `code`; Mobbex: `connectStatus=done`) y guarda las credenciales del suscriptor que inició la conexión. Con URL_PANEL configurada redirige al panel con `#oauth=ok` o `#oauth=error:<mensaje>`; si no, muestra una página simple.
+      description: 'Público. Canjea el código (Mercado Pago: `code`; Mobbex: `connectStatus=done`) y guarda las credenciales del suscriptor que inició la conexión. Con URL_PANEL configurada redirige al panel con `#oauth=ok` o `#oauth=error:<mensaje>`; si no, muestra una página simple.'
       security: []
       parameters:
         - { $ref: '#/components/parameters/pasarela' }
@@ -577,6 +922,12 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
           example: { error: { codigo: solo_panel, mensaje: 'Esta operación se hace desde el panel, con usuario y clave, no con una API key.' } }
+    SoloPlataforma:
+      description: Hace falta un superadministrador, desde el panel (con API key, solo_panel)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { error: { codigo: solo_plataforma, mensaje: 'Esta operación es de la plataforma: la hace un superadministrador. Si necesitás dar de alta o habilitar un suscriptor, pedíselo a la plataforma.' } }
     SuscriptorDeshabilitado:
       description: La suscripción está deshabilitada
       content:
