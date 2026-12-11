@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Orquestador de pagos</title>
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <a class="saltar" href="#principal">Ir al contenido</a>
+  <header id="cabecera" class="cabecera" hidden></header>
+  <div id="aviso-produccion" class="aviso-produccion" hidden>
+    <strong>Estás en producción:</strong> lo que cambies acá afecta los cobros reales.
+  </div>
+  <div class="cuerpo">
+    <nav id="menu" class="menu" aria-label="Secciones" hidden></nav>
+    <main id="principal" class="principal" tabindex="-1">
+      <p class="cargando" role="status">Cargando…</p>
+    </main>
+  </div>
+  <div id="avisos" class="avisos" role="status" aria-live="polite"></div>
+  <dialog id="confirmacion" class="dialogo" aria-labelledby="confirmacion-titulo" aria-describedby="confirmacion-texto">
+    <form method="dialog">
+      <h2 id="confirmacion-titulo"></h2>
+      <p id="confirmacion-texto"></p>
+      <div class="acciones">
+        <button value="no" class="boton secundario" id="confirmacion-no">Cancelar</button>
+        <button value="si" class="boton peligro" id="confirmacion-si"></button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

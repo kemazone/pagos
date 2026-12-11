@@ -33,9 +33,9 @@ const CAPACIDADES = Object.freeze({
 
 // Campos de datosCifrados (§7). secreto: se muestra enmascarado; interno: no se carga a mano
 const CAMPOS = [
-  { campo: 'accessToken', obligatorio: true, secreto: true, etiqueta: 'Access Token', formato: /^(APP_USR|TEST)-[\w-]{10,}$/ },
-  { campo: 'publicKey', obligatorio: false, secreto: false, etiqueta: 'Public Key', formato: /^(APP_USR|TEST)-[\w-]{10,}$/ },
-  { campo: 'secretoWebhook', obligatorio: false, secreto: true, etiqueta: 'Clave secreta de webhooks' },
+  { campo: 'accessToken', obligatorio: true, secreto: true, etiqueta: 'Access Token', ayuda: 'En Mercado Pago: Tus integraciones › tu aplicación › Credenciales (de prueba o de producción, según el ambiente). Empieza con APP_USR- o TEST-.', formato: /^(APP_USR|TEST)-[\w-]{10,}$/ },
+  { campo: 'publicKey', obligatorio: false, secreto: false, etiqueta: 'Public Key', ayuda: 'Opcional. Está junto al Access Token; hace falta para cobrar con tarjeta desde tu sitio.', formato: /^(APP_USR|TEST)-[\w-]{10,}$/ },
+  { campo: 'secretoWebhook', obligatorio: false, secreto: true, etiqueta: 'Clave secreta de webhooks', ayuda: 'Opcional pero recomendada: en Mercado Pago, Webhooks › Configurar notificaciones › Clave secreta. Sirve para verificar que los avisos vienen de Mercado Pago.' },
   { campo: 'refreshToken', obligatorio: false, secreto: true, interno: true },
   { campo: 'venceEn', obligatorio: false, secreto: false, interno: true },
 ];
