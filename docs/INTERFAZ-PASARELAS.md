@@ -17,7 +17,7 @@ Convención de marcas:
 
 **Decisión de alcance PCI:** el orquestador **nunca recibe datos de tarjeta**. Hay cuatro modos de cobro:
 - `checkout` (por defecto): la pasarela aloja el formulario de pago y devuelve un link. Es el único modo obligatorio para las tres.
-- `token`: el sistema del suscriptor tokeniza la tarjeta en el navegador con la herramienta de la pasarela (Bricks / Card Form de Mercado Pago, tokenización de Mobbex, tokenización de Getnet) y nos manda solo el token.
+- `token`: el sistema del suscriptor tokeniza la tarjeta en el navegador con la herramienta de la pasarela (Bricks / Card Form de Mercado Pago; en Getnet A CONFIRMAR; Mobbex no lo ofrece sin PCI, ver 3.3) y nos manda solo el token.
 - `qr`: la pasarela asocia el cobro a una caja con QR (estático, dinámico o híbrido) y el comprador paga escaneándolo.
 - `point`: el cobro se envía a una terminal física del comercio; la tarjeta la lee la terminal, nunca pasa por nosotros.
 
@@ -189,8 +189,8 @@ Valores iniciales:
 
 | Capacidad | Mercado Pago | Mobbex | Getnet |
 |---|---|---|---|
-| modos | checkout, token, qr, point | checkout, token [SUPUESTO token]; qr y point A CONFIRMAR | checkout, token, point: A CONFIRMAR |
-| dispositivos.gestion | sí (sucursales, cajas, terminales) | A CONFIRMAR | A CONFIRMAR |
+| modos | checkout, token, qr, point | checkout, qr, point; token **no** sin PCI | checkout, token, point: A CONFIRMAR |
+| dispositivos.gestion | sí (sucursales, cajas, terminales) | no: los puntos de venta se dan de alta en la consola de Mobbex | A CONFIRMAR |
 | captura diferida / parcial | sí / sí [SUPUESTO parcial] | sí (solo crédito) / sí | sí / sí |
 | vence en días | 7 [SUPUESTO] | 15 | A CONFIRMAR |
 | reintegro parcial | sí, varios | sí; **no el mismo día** | A CONFIRMAR |
@@ -223,7 +223,14 @@ Terminal = { idExterno, nombre, modo: 'pdv' | 'autonomo', sucursal?, caja?, crud
 
 En Mercado Pago, la orden (`ORD…`) y el pago que contiene tienen ids distintos. El adaptador usa el de la orden como `idExterno` y guarda el del pago en `crudo`; los webhooks de tipo `order` se normalizan a `tipoRecurso: 'pago'` con el id de la orden.
 
-**Otras pasarelas.** Mobbex menciona operaciones con terminal (POS) en su API de reintegros (parámetro `terminal`) y QR interoperable como medio de pago, pero sin un flujo público para iniciar un cobro en una terminal o generar un QR por API [A CONFIRMAR CON LA PASARELA]. Getnet menciona consultar, cancelar y reintegrar transacciones de terminal por API, sin detallar cómo iniciarlas [A CONFIRMAR CON LA PASARELA]. Hasta confirmarlo, ambas declaran `dispositivos: { qr: false, point: false, gestion: false }` y la API responde 422 `operacion_no_soportada` con un mensaje que nombra las pasarelas que sí lo admiten.
+**Mobbex** [VERIFICADO el 11/12 en mobbex.dev]:
+- **Point (POS):** API en la nube. `POST /p/pos/{dispositivo}/operation` envía el cobro a la terminal, con `total`, `currency`, `reference`, `webhook`, `intent` (`payment.v2` o `payment.2-step`), `timeout` en minutos (15 por defecto) y `customer` (email y nombre obligatorios). `DELETE /p/pos/{dispositivo}/operation` cancela la operación en curso (una a la vez). El webhook llega con `type: "pos"` y los datos de la terminal. El id del dispositivo es la referencia que muestra la terminal o su número de serie con prefijo de marca (p. ej. `ING:…`). No hay endpoint documentado para listar terminales: el suscriptor carga el id a mano. La terminal debe estar en modo `ESCLAVO` para que la maneje la API.
+- **QR dinámico:** `POST /p/payment_code/` con `total`, `reference` y `sourceReference` (p. ej. `arg.qr.prisma`, QR interoperable). Vale **10 minutos**. Los pagos con QR interoperable **no admiten reintegro ni cancelación** por API (página de devoluciones).
+- **QR estático:** se descarga de la consola (Puntos de Venta > Administrar POS) o se arma offline con datos que da soporte. Asignarle un importe por API no está documentado [SUPUESTO: se usa el mismo `POST /p/pos/{dispositivo}/operation` sobre el punto de venta del QR; A CONFIRMAR].
+- **Tarjeta tokenizada:** la tokenización de Mobbex recibe los datos de la tarjeta en nuestro servidor (`POST /p/sources/token`) y exige PCI DSS y pedir habilitación. Como el orquestador no toca datos de tarjeta, el modo `token` queda **deshabilitado** en Mobbex; para tarjeta se usa el checkout (también embebible en la página del suscriptor).
+- `capacidades()` de Mobbex: `dispositivos: { qr: true, point: true, gestion: false }`, y `reintegro` depende del medio: la API responde 422 `operacion_no_soportada` para pagos con QR interoperable, efectivo, Debin o Pix.
+
+**Getnet**: la documentación tiene una sección «In-Store Payments» y la API regional menciona consultar, cancelar y reintegrar transacciones de terminal, pero el portal se arma con JavaScript y no pude leer esas páginas [A CONFIRMAR]. Hasta revisarlo, Getnet declara `dispositivos: { qr: false, point: false, gestion: false }` y la API responde 422 `operacion_no_soportada` con un mensaje que nombra las pasarelas que sí lo admiten.
 
 ---
 
@@ -534,12 +541,17 @@ La definición final va a `docs/openapi.yaml` cuando se implemente; esto fija la
 1. **Getnet:** pedir al comercial acceso al sandbox de la API regional y la documentación de Web Checkout, reintegros, estados y webhooks para Argentina. ¿El orquestador puede operar con credenciales de cada comercio sin homologar cada uno por separado?
 2. **Mobbex:** ¿el orquestador se registra como aplicación propia para usar Dev Connect (una sola `x-api-key`), o cada suscriptor carga la suya? Se recomienda Dev Connect.
 3. ¿Monedas distintas de ARS en el corto plazo? Hoy el diseño las admite pero solo se habilita ARS.
-4. **QR y Point en Mobbex y Getnet:** preguntar a cada una si permiten iniciar cobros en terminal o generar QR por API.
+4. **Mobbex:** ¿cómo se asigna un importe a un QR estático de un punto de venta por API? ¿Hay endpoint para listar los puntos de venta? ¿El checkout embebido alcanza como "tarjeta" o hace falta otra vía sin PCI?
+5. **Getnet:** revisar «In-Store Payments» en su portal (requiere navegador) o pedírselo al comercial.
 
 _Resuelto el 10/12: link, tarjeta, QR y Point desde el inicio. Mercado Pago usa Orders para tarjeta, QR y Point, y Checkout Pro para link._
 
 ## 16. Fuentes (consultadas el 10/12/2026)
 
+- Mobbex, puntos de venta (POS): https://mobbex.dev/puntos-de-venta
+- Mobbex, QR dinámico: https://mobbex.dev/qr-dinamico
+- Mobbex, QR estático: https://mobbex.dev/qr-estatico y https://mobbex.dev/qr-estatico-pos
+- Mobbex, tokenización: https://mobbex.dev/tokenizacion-de-tarjetas-y-cuentas-bancarias
 - Mercado Pago, Point con Orders: https://www.mercadopago.com.ar/developers/en/docs/mp-point/payment-processing
 - Mercado Pago, QR con Orders: https://www.mercadopago.com.ar/developers/en/docs/qr-code/payment-processing
 
