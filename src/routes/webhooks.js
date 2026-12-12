@@ -34,16 +34,18 @@ r.post('/:pasarela/:token', asincrono(async (req, res) => {
     SuscriptorId: fila.SuscriptorId, CredencialId: fila.id, pasarela: a.id, recibidoEn: new Date(), encabezados: JSON.stringify(encabezados(req.headers)),
     cuerpo: JSON.stringify(sanear({ query: req.query, body: req.body || null })), hashCuerpo: huella(req), firmaValida: true, intentos: 0, ...extra,
   })).catch((e) => { if (e && e.name === 'SequelizeUniqueConstraintError') return null; throw e; });
-  if (!aviso) { await guardar({ estado: 'descartado', aviso: null }); return res.status(200).json({ recibido: true }); }
+  // Getnet espera 204 (sin cuerpo); las demás, 200
+  const recibido = () => (a.codigoRespuestaWebhook === 204 ? res.status(204).end() : res.status(a.codigoRespuestaWebhook || 200).json({ recibido: true }));
+  if (!aviso) { await guardar({ estado: 'descartado', aviso: null }); return recibido(); }
   const cred = await tenant.sistema(() => C.paraUsar(fila)).catch(() => null);
   const v = cred ? a.validarWebhook(cred, pedidoHttp) : { valido: false, motivo: 'Credencial inutilizable' };
   if (!v.valido) {
     console.warn(`Webhook ${a.id} rechazado (credencial ${fila.id}): ${v.motivo || 'firma inválida'}`);
-    throw new ErrorApi(401, 'firma_invalida', 'La firma del aviso no es válida. Revisá la clave secreta de webhooks cargada en las credenciales.');
+    throw new ErrorApi(401, 'firma_invalida', 'La firma o la autenticación del aviso no es válida. Revisá la clave secreta de webhooks (o el usuario y la clave de notificaciones) cargada en las credenciales.');
   }
   // proximoIntentoEn en 2 minutos: si el procesamiento inmediato se corta, el proceso de tareas lo retoma
   const w = await guardar({ estado: 'recibido', aviso: JSON.stringify(aviso), proximoIntentoEn: new Date(Date.now() + 2 * 60e3) });
-  res.status(200).json({ recibido: true });
+  recibido();
   if (!w) return; // repetido: ya se recibió (y se procesó o se está procesando)
   const ctx = { pasarela: a.id, ambiente: fila.ambiente, credencialId: fila.id, aviso, webhookEntranteId: w.id };
   for (const fn of oyentes) setImmediate(() => tenant.run(fila.SuscriptorId, () => Promise.resolve(fn(ctx))).catch((e) => console.error(`Error al procesar un webhook de ${a.id}:`, e.message || e)));

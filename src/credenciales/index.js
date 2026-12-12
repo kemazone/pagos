@@ -57,6 +57,8 @@ async function guardar(pasarela, ambiente, entrada = {}, { origen = 'manual', cu
   const nuevoOrigen = origen !== 'manual' ? origen : entrada.accessToken ? 'manual' : (fila && fila.origen) || 'manual';
   // lo que entregó la conexión con un clic (tokens de renovación, datos de la cuenta) no vale para un token cargado a mano
   if (nuevoOrigen === 'manual') { delete datos.refreshToken; delete datos.venceEn; for (const c of campos) if (c.deConexion) delete datos[c.campo]; }
+  // datos que la pasarela genera al guardar (p. ej. usuario y clave de los webhooks de Getnet), conservando los ya guardados
+  if (a.completarCredenciales) Object.assign(datos, a.completarCredenciales(datos, previos));
   const v = a.validarCredenciales(datos);
   if (!v.valido) throw new ErrorApi(400, 'credenciales_incompletas', v.errores.map((e) => e.mensaje).join(' '), { campo: v.errores[0].campo, pasarela });
   const primerSecreto = campos.find((c) => c.secreto && datos[c.campo]);
@@ -133,12 +135,27 @@ async function operar(f) {
 async function probar(pasarela, ambiente) {
   const f = await obtenerFila(pasarela, ambiente), a = registro.obtener(pasarela);
   try {
-    const r = await a.probarCredenciales(await paraUsar(f));
+    const cred = await paraUsar(f);
+    const r = await a.probarCredenciales(cred);
     await f.update({ estado: 'activa', ultimaPruebaEn: new Date(), ultimoError: null, idCuentaPasarela: r.cuenta && r.cuenta.idCuenta, nombreCuentaPasarela: r.cuenta && r.cuenta.nombre });
-    return { ok: true, cuenta: r.cuenta, detalle: r.detalle || null, credencial: publico(f) };
+    const webhooks = a.configurarWebhooks ? await configurarWebhooks(a, f, cred) : undefined;
+    return { ok: true, cuenta: r.cuenta, detalle: (r.detalle || webhooks) ? { ...(r.detalle || {}), ...(webhooks ? { webhooks } : {}) } : null, credencial: publico(f) };
   } catch (e) {
     await f.update({ ultimaPruebaEn: new Date() }); await marcarError(f, e);
     throw e;
+  }
+}
+
+// Pasarelas que suscriben sus webhooks por API (Getnet): se hace después de una prueba exitosa. Si falla, la prueba sigue siendo
+// válida (las credenciales sirven para cobrar) y el detalle dice qué pasó con las notificaciones.
+async function configurarWebhooks(a, f, cred) {
+  try {
+    const w = await a.configurarWebhooks(cred, { urlWebhook: urlWebhook(f.pasarela, descifrar(f.tokenWebhookCifrado)) });
+    if (w && w.datos) await f.update({ datosCifrados: cifrar(JSON.stringify({ ...datosDe(f), ...w.datos })) });
+    return { configurado: !!(w && w.configurado), mensaje: (w && w.mensaje) || null };
+  } catch (e) {
+    console.warn(`No se pudieron suscribir los webhooks de ${a.nombre} (credencial ${f.id}): ${e.mensaje || e.message}`);
+    return { configurado: false, mensaje: `No se pudieron suscribir las notificaciones en ${a.nombre}: ${e.mensaje || e.message}` };
   }
 }
 

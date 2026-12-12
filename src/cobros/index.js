@@ -229,10 +229,11 @@ async function reanudar(c, p, clave) {
 }
 // Averigua qué pasó con un cobro incierto: primero se busca por referencia; si la pasarela no tiene nada y el alta nunca se
 // confirmó, se reintenta el alta con LA MISMA clave derivada (la pasarela la reconoce y no duplica).
+// (El tercer argumento de buscarPorReferencia lleva el id del checkout: Getnet no busca por referencia y consulta ese link.)
 async function resolverIncierto(c, { pedido = null, clave = null, origen = 'conciliacion' } = {}) {
   const a = registro.obtener(c.pasarela), o = await C.paraOperarPorId(c.CredencialId);
   try {
-    const cp = mejorIntento(await a.buscarPorReferencia(o.cred, c.id));
+    const cp = mejorIntento(await a.buscarPorReferencia(o.cred, c.id, { idCheckout: c.idCheckout || null }));
     if (cp) return (await aplicar(c.id, cp, origen)).cobro;
     if (c.idExterno) return (await aplicar(c.id, await a.consultarCobro(o.cred, c.idExterno), origen)).cobro;
     if (pedido && !c.urlPago && !c.idCheckout) {
@@ -323,7 +324,7 @@ async function refrescar(c, origen, extra = {}) {
   if (c.incierto) return resolverIncierto(c, { origen });
   const a = registro.obtener(c.pasarela), o = await C.paraOperarPorId(c.CredencialId);
   try {
-    const cp = c.modo === 'checkout' || !c.idExterno ? mejorIntento(await a.buscarPorReferencia(o.cred, c.id)) : await a.consultarCobro(o.cred, c.idExterno);
+    const cp = c.modo === 'checkout' || !c.idExterno ? mejorIntento(await a.buscarPorReferencia(o.cred, c.id, { idCheckout: c.idCheckout || null })) : await a.consultarCobro(o.cred, c.idExterno);
     if (!cp) { await E.Cobro.update({ ultimaConsultaEn: new Date() }, { where: { id: c.id } }); return E.Cobro.findByPk(c.id); }
     return (await aplicar(c.id, cp, origen, extra)).cobro;
   } catch (e) { await marcarCredencial(c.CredencialId, e); throw api(e); }
@@ -355,7 +356,7 @@ async function procesarWebhook(webhookId) {
       await w.update({ estado: 'descartado', intentos: (w.intentos || 0) + 1, proximoIntentoEn: null, error: motivo });
       return w;
     }
-    if (c.modo === 'checkout') cp = mejorIntento(await a.buscarPorReferencia(o.cred, c.id)) || cp;
+    if (c.modo === 'checkout') cp = mejorIntento(await a.buscarPorReferencia(o.cred, c.id, { idCheckout: c.idCheckout || null })) || cp;
     else if (!cp || (c.idExterno && cp.idExterno !== c.idExterno)) cp = await a.consultarCobro(o.cred, c.idExterno || aviso.idExterno);
     if (cp) await aplicar(c.id, cp, 'webhook', { webhookEntranteId: w.id });
     await w.update({ estado: 'procesado', intentos: (w.intentos || 0) + 1, proximoIntentoEn: null, error: null });
