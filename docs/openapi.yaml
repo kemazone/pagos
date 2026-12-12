@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Orquestador de pagos
-  version: 0.4.2
+  version: 0.5.0
   description: |
     API unificada para operar con varias pasarelas de pago (Mercado Pago, Mobbex, Getnet) usando las credenciales de cada suscriptor.
     Normas de diseño: docs/GUIA-API.md. Todos los errores siguen el formato único `Error`.
@@ -847,7 +847,8 @@ paths:
       summary: Avisos de las pasarelas (la URL que se configura en la pasarela)
       description: |
         Público. El token identifica la credencial (suscriptor, pasarela y ambiente): se obtiene en `urlWebhook` de las credenciales.
-        Se valida la firma de la pasarela (Mercado Pago, `x-signature` con la clave secreta de webhooks), se guarda el aviso y se responde enseguida; un aviso idéntico a uno ya recibido no se procesa otra vez.
+        Se valida la firma de la pasarela (Mercado Pago, `x-signature` con la clave secreta de webhooks; Getnet, `Authorization: Basic` con el usuario y la clave de notificaciones de la credencial), se guarda el aviso y se responde enseguida; un aviso idéntico a uno ya recibido no se procesa otra vez.
+        Getnet recibe 204 sin cuerpo, como pide su documentación; las demás pasarelas, 200.
         El estado del cobro se confirma siempre consultando a la pasarela, nunca se toma del aviso. Si la consulta falla se reintenta a 1, 5, 15 y 60 minutos; después lo retoma la conciliación.
       security: []
       parameters:
@@ -863,12 +864,14 @@ paths:
           content:
             application/json:
               example: { recibido: true }
+        '204':
+          description: Aviso recibido (Getnet)
         '401':
           description: La firma no es válida
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
-              example: { error: { codigo: firma_invalida, mensaje: La firma del aviso no es válida. Revisá la clave secreta de webhooks cargada en las credenciales. } }
+              example: { error: { codigo: firma_invalida, mensaje: La firma o la autenticación del aviso no es válida. Revisá la clave secreta de webhooks (o el usuario y la clave de notificaciones) cargada en las credenciales. } }
         '404':
           description: Token inexistente o revocado
           content:
@@ -1193,7 +1196,7 @@ components:
   parameters:
     limite: { name: limite, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
     ambiente: { name: ambiente, in: query, description: 'prueba o produccion. Con una API key, si falta, se usa el de la clave', schema: { type: string, enum: [prueba, produccion] } }
-    pasarela: { name: pasarela, in: path, required: true, schema: { type: string, enum: [mercadopago] } }
+    pasarela: { name: pasarela, in: path, required: true, schema: { type: string, enum: [mercadopago, mobbex, getnet] } }
     cursor: { name: cursor, in: query, description: Valor de «siguiente» de la página anterior, schema: { type: string } }
     idCobro: { name: id, in: path, required: true, description: 'Id del cobro (UUID)', schema: { type: string, format: uuid } }
     idempotencia: { name: Idempotency-Key, in: header, required: true, description: 'Único por operación (por ejemplo un UUID). Reutilizalo si reintentás.', schema: { type: string, maxLength: 255 } }

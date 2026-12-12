@@ -75,7 +75,7 @@ Cada pasarela implementa la misma interfaz. **El contrato completo, los estados,
 |---|---|---|---|
 | 1 | Mercado Pago | `src/pasarelas/mercadopago/` | Lo ya resuelto en gestión de bienes (`src/mercadopago`: cliente, OAuth para conectar la cuenta con un clic, cobros, webhooks con token por empresa y validación de `x-signature`, conciliación). |
 | 2 | Mobbex | `src/pasarelas/mobbex/` | Integración nueva. Revisar su documentación de checkout, operaciones y webhooks antes de diseñar el adaptador. |
-| 3 | Getnet | `src/pasarelas/getnet/` | Integración nueva. Confirmar cómo se accede a la API de Getnet Argentina (credenciales de comercio, ambiente de pruebas) antes de empezar. |
+| 3 | Getnet | `src/pasarelas/getnet/` | Integración nueva (0.5.0): OAuth `client_credentials` de la API regional, link de pago con Web Checkout, reintegros y webhooks con Basic. Falta validarla en sandbox y sumar QR y Point (Integrated POS). |
 
 La interfaz común se diseña con Mercado Pago, pero teniendo a la vista las tres: lo que solo una soporta se declara en `capacidades()`, no se fuerza en la interfaz.
 

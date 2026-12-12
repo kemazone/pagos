@@ -105,6 +105,17 @@ Si la pasarela no contesta a tiempo, no sabemos si cobró. El cobro queda `"inci
 
 ## Versiones
 
+### 0.5.0: adaptador de Getnet
+Tercera pasarela, con el mismo contrato (`docs/INTERFAZ-PASARELAS.md`, §3.3 para lo propio de Getnet). Se escribió con la documentación pública y tests con la pasarela simulada, mientras se tramitan las credenciales de sandbox: **todavía no se probó contra Getnet**. En producción conviene dejarla fuera con `PASARELAS_HABILITADAS=mercadopago,mobbex` hasta validarla.
+- **Credenciales:** client ID y client secret del Portal de Getnet (el secret, cifrado), seller ID opcional (si falta se toma del token). El token OAuth (`client_credentials`, ~1 hora) se pide con Basic y se reutiliza en memoria hasta un minuto antes de vencer; si Getnet lo revoca antes, se renueva una vez. La prueba de conexión devuelve la cuenta que trae el token.
+- **Link de pago (Web Checkout):** `POST /cobros` con `pasarela: getnet` crea el *payment intent* y devuelve el link. Importes en centavos dentro del adaptador, vencimiento en horas (2 por defecto), comprador con email, nombre y documento. Cada intento del comprador queda como pago `wc:<intent>:<pago>` y el cobro toma el mejor.
+- **Reintegros:** total (el mismo día Getnet lo anula) y uno parcial desde el día siguiente, con la clave de idempotencia derivada. Si la cuenta no tiene devoluciones por API (403), el error lo dice para hacerlo desde el Portal.
+- **No disponibles por ahora:** tarjeta tokenizada (la tokenización de Getnet recibe la tarjeta en el servidor y exige PCI), captura diferida (el link cobra en un paso), y QR y Point (Getnet los ofrece con Integrated POS, cuya configuración en la nube no está publicada). Se rechazan con 422 y el motivo.
+- **Webhooks:** Getnet no firma; se autentica con Basic. Cada credencial tiene su usuario y clave de notificaciones: el suscriptor puede definirlos (para cargarlos en el Portal) o se generan al guardar. Al probar las credenciales se suscriben por API los eventos de transacciones (una vez por URL y clave); si falla, la prueba igual pasa y el detalle lo explica. La entrada responde **204**, como espera Getnet.
+- Cambios generales que lo permiten, compatibles con las otras pasarelas: el adaptador puede completar las credenciales al guardar (`completarCredenciales`) y suscribir webhooks al probar (`configurarWebhooks`); `buscarPorReferencia` recibe también el id del checkout; la entrada de webhooks responde con el código que pida la pasarela.
+- Variables nuevas (opcionales) en `.env.example`: `GETNET_API_BASE_PRUEBA`, `GETNET_API_BASE_PRODUCCION` y `GETNET_TIEMPO_MS`.
+- A confirmar en sandbox (lista completa en `docs/INTERFAZ-PASARELAS.md` §15): la ruta y los campos obligatorios del Web Checkout, qué endpoint reintegra sus pagos, la forma de los avisos y si la suscripción por API los cubre, y cómo informa un reintegro parcial.
+
 ### 0.4.2: servicio de cobros y webhooks
 El núcleo para cobrar por la API (docs/INTERFAZ-PASARELAS.md §7 a §12). Funciona con cualquier pasarela registrada: hoy Mercado Pago; Mobbex y Getnet entran sin tocar este servicio.
 - **`POST /cobros`** con link de pago, tarjeta tokenizada, QR y Point, con `Idempotency-Key` obligatoria. **`GET /cobros`** (filtros por estado, pasarela, referencia y fechas; cursor), **`GET /cobros/{id}`** (`?actualizar=1` consulta a la pasarela) y **`GET /cobros/{id}/eventos`**.

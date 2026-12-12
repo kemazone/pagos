@@ -33,6 +33,7 @@ const camposPublicos = (a) => (a.camposCredenciales ? a.camposCredenciales() : [
 function registrarIncluidas() {
   if (!adaptadores.has('mercadopago')) registrar(require('./mercadopago')());
   if (!adaptadores.has('mobbex')) registrar(require('./mobbex')());
+  if (!adaptadores.has('getnet')) registrar(require('./getnet')());
 }
 const limpiar = () => adaptadores.clear();
 
